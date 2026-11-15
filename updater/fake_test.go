@@ -147,7 +147,7 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		}
 		if g.cut > 0 {
 			w.Header().Set("Content-Length", strconv.Itoa(len(a.body)))
-			_, _ = w.Write(a.body[:g.cut])
+			_, _ = w.Write(a.body[:min(g.cut, len(a.body))])
 			return
 		}
 		_, _ = w.Write(a.body)

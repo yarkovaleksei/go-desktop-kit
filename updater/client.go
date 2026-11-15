@@ -277,6 +277,11 @@ func (c *Client) fetch(ctx context.Context, raw string, w io.Writer, limit int64
 			return n, netErr(ctx, rerr)
 		}
 	}
+	// Отмена могла совпасть с концом ответа: сервер закрыл его, увидев
+	// оборванное соединение, и чтение кончилось как будто штатно.
+	if err := ctx.Err(); err != nil {
+		return n, netErr(ctx, err)
+	}
 	if progress != nil {
 		progress(n)
 	}

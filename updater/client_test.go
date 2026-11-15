@@ -281,6 +281,22 @@ func TestFetchCancel(t *testing.T) {
 	}
 }
 
+// Отмена, пришедшая вместе с концом ответа, — всё равно отмена: иначе
+// оборванное пользователем скачивание выглядело бы успешным.
+func TestFetchCancelAtEnd(t *testing.T) {
+	const name = "demo_1.2.0_amd64.deb"
+	g := newFakeGitHub(t, "v1.2.0", map[string][]byte{name: []byte("пакет целиком")})
+	c := g.client()
+	now := time.Unix(0, 0)
+	c.now = func() time.Time { now = now.Add(time.Second); return now }
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	_, err := c.fetch(ctx, downloadURL("v1.2.0", name), io.Discard, maxPackage, func(int64) { cancel() })
+	if c, _ := code(t, err); c != "update.canceled" {
+		t.Errorf("отмена в конце ответа: %v", err)
+	}
+}
+
 // Адреса, которые fetch отвергает до запроса.
 func TestFetchRejectsAddress(t *testing.T) {
 	g := newFakeGitHub(t, "v1.2.0", nil)
