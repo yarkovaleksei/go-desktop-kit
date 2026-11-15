@@ -222,8 +222,9 @@ func goPackages(c Config) ([]string, error) {
 			if rel == "." {
 				return nil
 			}
-			if c.skipped(rel, d.Name()) {
-				return filepath.SkipDir
+			name := d.Name()
+			if c.skipped(rel, name) || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_") {
+				return filepath.SkipDir // каталоги с точкой и подчёркиванием Go игнорирует
 			}
 			if _, err := os.Stat(filepath.Join(p, "go.mod")); err == nil {
 				return filepath.SkipDir // вложенный модуль — отдельный репозиторий кода

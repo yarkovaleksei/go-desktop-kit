@@ -32,6 +32,13 @@
 //		}
 //	}
 //
+// # Проверка документов
+//
+// [CheckDocs] находит в Markdown-документах утверждения, которые можно
+// сверить механически: относительные ссылки и якоря, пути репозитория в
+// `обратных кавычках`, задачи Taskfile (`wails3 task <имя>`) и скрипты
+// `yarn <скрипт>`. Смысл текста проверка не понимает.
+//
 // Пакет работает только со стандартной библиотекой и файловой системой: Git,
 // сеть и CGO ему не нужны.
 package repodocs
@@ -80,22 +87,35 @@ type Config struct {
 	// страницу, компонент в <PagesDir>/<Страница>/<Страница>.tsx. Пусто —
 	// страниц нет.
 	PagesDir string
-	// SkipDirs — каталоги, которые не обходятся. Элемент без `/` — имя
-	// каталога на любой глубине (build), с `/` — путь от корня
-	// (frontend/dist). Каталоги .git, node_modules, testdata, начинающиеся
-	// с точки или подчёркивания и вложенные модули Go пропускаются всегда.
+	// SkipDirs — каталоги, которые не обходятся: в них не ищутся пакеты и
+	// документы, а пути внутри них в документах не проверяются (результаты
+	// сборки вроде frontend/dist). Элемент без `/` — имя каталога на любой
+	// глубине (bin), с `/` — путь от корня (frontend/dist). Каталоги .git,
+	// node_modules и testdata пропускаются всегда; при поиске пакетов — ещё
+	// начинающиеся с точки или подчёркивания и вложенные модули Go.
 	SkipDirs []string
-	// Docs — какие Markdown-файлы проверять; шаблоны path.Match от корня
-	// (*.md, docs/*.md).
+	// Docs — какие Markdown-файлы проверяет CheckDocs: файлы, каталоги (все
+	// .md внутри) и шаблоны path.Match (docs/*.md), пути от корня. Пусто —
+	// все .md репозитория вне SkipDirs.
 	Docs []string
+	// TaskRunners — команды, после которых в документах стоит имя задачи
+	// Taskfile. По умолчанию только `wails3 task`.
+	TaskRunners []string
+	// PackageJSON — package.json со скриптами для `yarn <скрипт>`.
+	// По умолчанию frontend/package.json.
+	PackageJSON string
 }
 
 // Умолчания Config.
 const (
-	DefaultAreasFile  = "internal/repodocs/areas.go"
-	DefaultCodeMap    = "docs/code-map.md"
-	DefaultMapCommand = "go test ./internal/repodocs -run TestCodeMap -update"
+	DefaultAreasFile   = "internal/repodocs/areas.go"
+	DefaultCodeMap     = "docs/code-map.md"
+	DefaultMapCommand  = "go test ./internal/repodocs -run TestCodeMap -update"
+	DefaultPackageJSON = "frontend/package.json"
 )
+
+// DefaultTaskRunners — умолчание Config.TaskRunners.
+var DefaultTaskRunners = []string{"wails3 task"}
 
 func (c Config) withDefaults() Config {
 	if c.AreasFile == "" {
@@ -106,6 +126,12 @@ func (c Config) withDefaults() Config {
 	}
 	if c.MapCommand == "" {
 		c.MapCommand = DefaultMapCommand
+	}
+	if len(c.TaskRunners) == 0 {
+		c.TaskRunners = DefaultTaskRunners
+	}
+	if c.PackageJSON == "" {
+		c.PackageJSON = DefaultPackageJSON
 	}
 	if c.Root == "" {
 		c.Root = "."
@@ -120,10 +146,7 @@ func (c Config) abs(rel string) string {
 
 // skipped сообщает, что каталог rel (имя name) не обходится.
 func (c Config) skipped(rel, name string) bool {
-	switch {
-	case name == ".git", name == "node_modules", name == "testdata":
-		return true
-	case strings.HasPrefix(name, "."), strings.HasPrefix(name, "_"):
+	if name == ".git" || name == "node_modules" || name == "testdata" {
 		return true
 	}
 	for _, s := range c.SkipDirs {
@@ -133,6 +156,19 @@ func (c Config) skipped(rel, name string) bool {
 				return true
 			}
 		} else if name == s {
+			return true
+		}
+	}
+	return false
+}
+
+// skippedPath сообщает, что путь от корня лежит в пропускаемом каталоге.
+// testdata здесь не пропускается: пути к данным тестов в документах
+// проверяются.
+func (c Config) skippedPath(rel string) bool {
+	parts := strings.Split(rel, "/")
+	for i := range parts {
+		if parts[i] != "testdata" && c.skipped(strings.Join(parts[:i+1], "/"), parts[i]) {
 			return true
 		}
 	}
