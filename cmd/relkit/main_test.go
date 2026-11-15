@@ -2,11 +2,15 @@ package main
 
 import (
 	"bytes"
+	"crypto/sha256"
+	"encoding/hex"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"strings"
 	"testing"
 
+	"github.com/yarkovaleksei/go-desktop-kit/internal/fakegh"
 	"github.com/yarkovaleksei/go-desktop-kit/updater"
 )
 
@@ -143,5 +147,110 @@ func TestCollectDefaults(t *testing.T) {
 	}
 	if !strings.Contains(out, "  dist/demo-1.2.3-macos-universal.dmg\n") || !strings.Contains(out, "  dist/SHA256SUMS-macos.txt\n") {
 		t.Errorf("вывод:\n%s", out)
+	}
+}
+
+func TestMain(m *testing.M) { os.Exit(fakegh.Run(m)) }
+
+// macosRelease — выпуск demo 1.2.3 из одного dmg и его файла сумм.
+func macosRelease(draft bool) fakegh.State {
+	const repo = "owner/demo"
+	dmg, sums := "demo-1.2.3-macos-universal.dmg", "SHA256SUMS-macos.txt"
+	hash := func(s string) string { h := sha256.Sum256([]byte(s)); return hex.EncodeToString(h[:]) }
+	sumsText := hash("dmg") + "  " + dmg + "\n"
+	dir := "v1.2.3"
+	if draft {
+		dir = "untagged-1"
+	}
+	u := "https://github.com/" + repo + "/releases/download/" + dir + "/"
+	return fakegh.State{
+		Repo: repo,
+		Releases: []fakegh.Release{{ID: 1, TagName: "v1.2.3", Draft: draft, Assets: []fakegh.Asset{
+			{ID: 11, Name: dmg, Size: 3, State: "uploaded", Digest: "sha256:" + hash("dmg"), URL: u + dmg},
+			{ID: 12, Name: sums, Size: int64(len(sumsText)), State: "uploaded", Digest: "sha256:" + hash(sumsText), URL: u + sums},
+		}}},
+		Contents: map[int64]string{12: sumsText},
+	}
+}
+
+func TestVerifyCommand(t *testing.T) {
+	args := []string{"verify", "-app", "demo", "-repo", "owner/demo", "-version", "1.2.3", "-formats", "dmg"}
+	gh := fakegh.Install(t, macosRelease(true))
+	code, out, errOut := runRelkit(args...)
+	if code != 0 || !strings.Contains(out, "demo-1.2.3-macos-universal.dmg  ok\n") || !strings.Contains(out, "Выпуск v1.2.3: черновик; сверка пройдена") {
+		t.Errorf("код %d\n%s%s", code, out, errOut)
+	}
+
+	st := gh.Load()
+	st.Releases[0].Assets[0].State = "starter"
+	gh.Save(st)
+	code, out, _ = runRelkit(args...)
+	if code != 1 || !strings.Contains(out, "state=starter") || !strings.Contains(out, "сверка не пройдена") {
+		t.Errorf("код %d\n%s", code, out)
+	}
+
+	st.Fail = true
+	gh.Save(st)
+	if code, _, errOut = runRelkit(args...); code != 1 || !strings.Contains(errOut, "relkit verify: gh api") {
+		t.Errorf("код %d, stderr %q", code, errOut)
+	}
+}
+
+func TestPromoteCommand(t *testing.T) {
+	args := []string{"promote", "-app", "demo", "-repo", "owner/demo", "-version", "1.2.3", "-formats", "dmg"}
+
+	broken := macosRelease(true)
+	broken.Releases[0].Assets[1].Digest = ""
+	gh := fakegh.Install(t, broken)
+	code, out, errOut := runRelkit(args...)
+	if code != 1 || gh.Called("release", "edit") || !strings.Contains(errOut, "до публикации") || strings.Contains(out, "После публикации") {
+		t.Errorf("код %d, опубликовано %v\n%s%s", code, gh.Called("release", "edit"), out, errOut)
+	}
+
+	gh.Save(macosRelease(true))
+	code, out, errOut = runRelkit(args...)
+	if code != 0 || !strings.Contains(out, "До публикации:") || !strings.Contains(out, "Выпуск v1.2.3: опубликован; сверка пройдена") {
+		t.Errorf("код %d\n%s%s", code, out, errOut)
+	}
+}
+
+func TestPlanCommand(t *testing.T) {
+	for k, v := range map[string]string{
+		"GIT_CONFIG_GLOBAL": os.DevNull, "GIT_CONFIG_NOSYSTEM": "1", "GIT_TERMINAL_PROMPT": "0",
+		"GIT_AUTHOR_NAME": "Тест", "GIT_AUTHOR_EMAIL": "t@example.invalid",
+		"GIT_COMMITTER_NAME": "Тест", "GIT_COMMITTER_EMAIL": "t@example.invalid",
+	} {
+		t.Setenv(k, v)
+	}
+	work := t.TempDir()
+	for _, args := range [][]string{{"init", "-q", "-b", "main"}, {"commit", "-q", "--allow-empty", "-m", "Первый"}} {
+		cmd := exec.Command("git", args...)
+		cmd.Dir = work
+		if out, err := cmd.CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	fakegh.Install(t, fakegh.State{Repo: "owner/demo"})
+	// origin нет: plan не может сверить ветку с сервером и сообщает ошибку.
+	if code, _, errOut := runRelkit("plan", "-repo", "owner/demo", "-dir", work); code != 1 || !strings.Contains(errOut, "relkit plan: git ls-remote") {
+		t.Errorf("без origin: код %d, %q", code, errOut)
+	}
+	origin := filepath.Join(t.TempDir(), "origin.git")
+	for _, args := range [][]string{{"init", "-q", "--bare", origin}, {"-C", work, "remote", "add", "origin", origin}, {"-C", work, "push", "-q", "origin", "main"}} {
+		if out, err := exec.Command("git", args...).CombinedOutput(); err != nil {
+			t.Fatalf("git %v: %v\n%s", args, err, out)
+		}
+	}
+	code, out, errOut := runRelkit("plan", "-repo", "owner/demo", "-dir", work)
+	for _, want := range []string{
+		"Ветка: main\n", "Дерево: чистое\n", "На сервере: origin/main совпадает с HEAD\n", "Прежний выпуск: нет\n",
+		"Коммиты с прежнего выпуска (1):\n", " Первый\n", "CI (check) на HEAD: absent\n", "Предлагаемая версия: 0.1.0\n", "Готово к выпуску: нет\n",
+	} {
+		if !strings.Contains(out, want) {
+			t.Errorf("в выводе нет %q", want)
+		}
+	}
+	if code != 0 {
+		t.Errorf("код %d: %s", code, errOut)
 	}
 }

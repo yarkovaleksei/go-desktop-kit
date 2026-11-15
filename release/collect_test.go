@@ -74,7 +74,7 @@ func sum(s string) string {
 }
 
 // checkCollected сверяет каталог выпуска с тем, что вычислено в тесте.
-func checkCollected(t *testing.T, to, goos string, formats []updater.Format, assets []Asset) {
+func checkCollected(t *testing.T, to, goos string, formats []updater.Format, assets []Collected) {
 	t.Helper()
 	naming := updater.Naming{App: "demo"}
 	var wantNames []string
@@ -106,7 +106,7 @@ func checkCollected(t *testing.T, to, goos string, formats []updater.Format, ass
 			t.Fatal(err)
 		}
 		if a.SHA256 != sum(string(data)) || a.Size != int64(len(data)) {
-			t.Errorf("%s: в Asset сумма %s и размер %d не совпадают с файлом", a.Name, a.SHA256, a.Size)
+			t.Errorf("%s: в Collected сумма %s и размер %d не совпадают с файлом", a.Name, a.SHA256, a.Size)
 		}
 	}
 	if !slices.Equal(gotNames, wantNames) {

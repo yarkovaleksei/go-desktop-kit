@@ -7,11 +7,13 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"io"
 	"os"
+	"os/signal"
 	"path/filepath"
 	"strings"
 
@@ -33,6 +35,9 @@ func commands() []command {
 	return []command{
 		{"collect", "найти собранные пакеты системы, назвать их по updater.Naming и записать SHA256SUMS-<os>.txt", runCollect},
 		{"names", "напечатать полный состав выпуска: пакеты и файлы сумм", runNames},
+		{"plan", "только чтение: прежний выпуск, коммиты с него, чистота дерева, HEAD на сервере, CI, следующая версия", runPlan},
+		{"verify", "сверить вложения выпуска с полным составом по digest из GitHub API, не скачивая пакеты", runVerify},
+		{"promote", "verify, публикация черновика как latest, повторный verify", runPromote},
 	}
 }
 
@@ -142,6 +147,174 @@ func runNames(args []string, stdout, stderr io.Writer) int {
 	}
 	for _, n := range names {
 		fmt.Fprintln(stdout, n)
+	}
+	return 0
+}
+
+// interrupt — context, который отменяет Ctrl+C.
+func interrupt() (context.Context, context.CancelFunc) {
+	return signal.NotifyContext(context.Background(), os.Interrupt)
+}
+
+func runPlan(args []string, stdout, stderr io.Writer) int {
+	fs := newFlags("plan", stderr)
+	repo := fs.String("repo", "", "репозиторий owner/name")
+	workflow := fs.String("workflow", "check", "имя workflow проверок")
+	dir := fs.String("dir", ".", "рабочая копия Git")
+	if code, ok := parse(fs, args); !ok {
+		return code
+	}
+	ctx, stop := interrupt()
+	defer stop()
+	r, err := release.Plan(ctx, release.GH{Repo: *repo}, release.Git{Dir: *dir}, release.PlanOptions{Repo: *repo, Workflow: *workflow})
+	if err != nil {
+		return fail(stderr, "plan", err)
+	}
+	branch := r.Branch
+	if branch == "" {
+		branch = "нет: HEAD отсоединён"
+	}
+	fmt.Fprintf(stdout, "Ветка: %s\nHEAD: %s\n", branch, r.Head)
+	if r.Clean() {
+		fmt.Fprintln(stdout, "Дерево: чистое")
+	} else {
+		fmt.Fprintf(stdout, "Дерево: изменено (%d)\n", len(r.Dirty))
+		for _, l := range r.Dirty {
+			fmt.Fprintf(stdout, "  %s\n", l)
+		}
+	}
+	switch {
+	case r.Branch == "":
+	case r.RemoteHead == "":
+		fmt.Fprintf(stdout, "На сервере: ветки origin/%s нет\n", r.Branch)
+	case r.Pushed():
+		fmt.Fprintf(stdout, "На сервере: origin/%s совпадает с HEAD\n", r.Branch)
+	default:
+		fmt.Fprintf(stdout, "На сервере: origin/%s = %s, не HEAD\n", r.Branch, r.RemoteHead)
+	}
+	if r.Previous == "" {
+		fmt.Fprintln(stdout, "Прежний выпуск: нет")
+	} else {
+		fmt.Fprintf(stdout, "Прежний выпуск: %s\n", r.Previous)
+	}
+	if r.Previous != "" && !r.PreviousInGit {
+		fmt.Fprintf(stdout, "Коммиты: тега %s нет в локальном Git, выполните git fetch --tags origin\n", r.Previous)
+	} else {
+		fmt.Fprintf(stdout, "Коммиты с прежнего выпуска (%d):\n", len(r.Commits))
+		for _, c := range r.Commits {
+			fmt.Fprintf(stdout, "  %s %s\n", c.Hash[:min(12, len(c.Hash))], c.Subject)
+		}
+	}
+	fmt.Fprintf(stdout, "CI (%s) на HEAD: %s", *workflow, r.CI)
+	if r.CIRun.URL != "" {
+		fmt.Fprintf(stdout, " %s", r.CIRun.URL)
+	}
+	fmt.Fprintln(stdout)
+	if len(r.Drafts) > 0 {
+		fmt.Fprintf(stdout, "Черновики: %s\n", strings.Join(r.Drafts, ", "))
+	}
+	fmt.Fprintf(stdout, "Предлагаемая версия: %s\n", r.Next)
+	ready := "нет"
+	if r.Ready() {
+		ready = "да"
+	}
+	fmt.Fprintf(stdout, "Готово к выпуску: %s\n", ready)
+	return 0
+}
+
+// verifyFlags — флаги verify и promote.
+func verifyFlags(name string, stderr io.Writer) (*flag.FlagSet, func() (release.VerifyOptions, error)) {
+	fs := newFlags(name, stderr)
+	app := fs.String("app", "", "имя приложения в именах файлов")
+	repo := fs.String("repo", "", "репозиторий owner/name")
+	version := fs.String("version", "", "версия X.Y.Z без v")
+	formats := fs.String("formats", "", "полный состав выпуска через запятую; по умолчанию все семь форматов")
+	return fs, func() (release.VerifyOptions, error) {
+		fmts, err := release.ParseFormats(*formats)
+		return release.VerifyOptions{App: *app, Repo: *repo, Version: *version, Formats: fmts}, err
+	}
+}
+
+// printReport печатает сверку: строка на файл и итог.
+func printReport(w io.Writer, r release.VerifyReport) {
+	width := 0
+	for _, f := range r.Files {
+		width = max(width, len(f.Name))
+	}
+	for _, e := range r.Extra {
+		width = max(width, len(e))
+	}
+	for _, f := range r.Files {
+		res := "ok"
+		if f.Problem != "" {
+			res = f.Problem
+		}
+		fmt.Fprintf(w, "%-*s  %s\n", width, f.Name, res)
+	}
+	for _, e := range r.Extra {
+		fmt.Fprintf(w, "%-*s  лишний файл\n", width, e)
+	}
+	state := "нет"
+	switch {
+	case r.Found && r.Draft:
+		state = "черновик"
+	case r.Found:
+		state = "опубликован"
+	}
+	if r.Prerelease {
+		state += ", пререлиз"
+	}
+	verdict := "сверка не пройдена"
+	if r.OK() {
+		verdict = "сверка пройдена"
+	}
+	fmt.Fprintf(w, "Выпуск %s: %s; %s\n", r.Tag, state, verdict)
+}
+
+func runVerify(args []string, stdout, stderr io.Writer) int {
+	fs, opts := verifyFlags("verify", stderr)
+	if code, ok := parse(fs, args); !ok {
+		return code
+	}
+	o, err := opts()
+	if err != nil {
+		return fail(stderr, "verify", err)
+	}
+	ctx, stop := interrupt()
+	defer stop()
+	r, err := release.Verify(ctx, release.GH{Repo: o.Repo}, o)
+	if err != nil {
+		return fail(stderr, "verify", err)
+	}
+	printReport(stdout, r)
+	if !r.OK() {
+		return 1
+	}
+	return 0
+}
+
+func runPromote(args []string, stdout, stderr io.Writer) int {
+	fs, opts := verifyFlags("promote", stderr)
+	if code, ok := parse(fs, args); !ok {
+		return code
+	}
+	o, err := opts()
+	if err != nil {
+		return fail(stderr, "promote", err)
+	}
+	ctx, stop := interrupt()
+	defer stop()
+	before, after, err := release.Promote(ctx, release.GH{Repo: o.Repo}, o)
+	if before.Tag != "" {
+		fmt.Fprintln(stdout, "До публикации:")
+		printReport(stdout, before)
+	}
+	if after.Tag != "" {
+		fmt.Fprintln(stdout, "После публикации:")
+		printReport(stdout, after)
+	}
+	if err != nil {
+		return fail(stderr, "promote", err)
 	}
 	return 0
 }

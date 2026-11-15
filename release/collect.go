@@ -25,8 +25,8 @@ type CollectOptions struct {
 	To      string           // каталог выпуска (dist); может совпадать с From
 }
 
-// Asset — файл выпуска, записанный Collect.
-type Asset struct {
+// Collected — файл выпуска, записанный Collect.
+type Collected struct {
 	Name   string // имя файла в каталоге To
 	SHA256 string // строчными буквами
 	Size   int64
@@ -50,7 +50,7 @@ type Asset struct {
 // Naming, при этом не мешает. Пока не найдены все пакеты, ничего не пишется.
 // Запись атомарная, поэтому повторный запуск, в том числе с To = From,
 // даёт тот же результат. Прочие файлы в To не трогаются.
-func Collect(o CollectOptions) ([]Asset, error) {
+func Collect(o CollectOptions) ([]Collected, error) {
 	if err := CheckApp(o.App); err != nil {
 		return nil, err
 	}
@@ -112,7 +112,7 @@ func Collect(o CollectOptions) ([]Asset, error) {
 	if err := os.MkdirAll(o.To, 0o755); err != nil {
 		return nil, err
 	}
-	var assets []Asset
+	var assets []Collected
 	var sums strings.Builder
 	for _, j := range jobs {
 		a, err := copyAsset(j.src, filepath.Join(o.To, j.name))
@@ -129,7 +129,7 @@ func Collect(o CollectOptions) ([]Asset, error) {
 		return nil, fmt.Errorf("файл сумм %s: %w", sumsName, err)
 	}
 	h := sha256.Sum256(data)
-	assets = append(assets, Asset{Name: sumsName, SHA256: hex.EncodeToString(h[:]), Size: int64(len(data))})
+	assets = append(assets, Collected{Name: sumsName, SHA256: hex.EncodeToString(h[:]), Size: int64(len(data))})
 	return assets, nil
 }
 
@@ -170,20 +170,20 @@ func built(f updater.Format, name string) bool {
 // copyAsset копирует src в dst через временный файл рядом с dst и считает
 // SHA-256. Права исполнения источника сохраняются. src и dst могут быть
 // одним файлом: копия заменяет его тем же содержимым.
-func copyAsset(src, dst string) (Asset, error) {
+func copyAsset(src, dst string) (Collected, error) {
 	in, err := os.Open(src)
 	if err != nil {
-		return Asset{}, err
+		return Collected{}, err
 	}
 	defer in.Close()
 	info, err := in.Stat()
 	if err != nil {
-		return Asset{}, err
+		return Collected{}, err
 	}
 	h := sha256.New()
 	tmp, err := os.CreateTemp(filepath.Dir(dst), "."+filepath.Base(dst)+".*.part")
 	if err != nil {
-		return Asset{}, err
+		return Collected{}, err
 	}
 	defer os.Remove(tmp.Name()) // после переименования удалять нечего
 	n, err := io.Copy(io.MultiWriter(tmp, h), in)
@@ -200,7 +200,7 @@ func copyAsset(src, dst string) (Asset, error) {
 		err = os.Rename(tmp.Name(), dst)
 	}
 	if err != nil {
-		return Asset{}, err
+		return Collected{}, err
 	}
-	return Asset{SHA256: hex.EncodeToString(h.Sum(nil)), Size: n}, nil
+	return Collected{SHA256: hex.EncodeToString(h.Sum(nil)), Size: n}, nil
 }

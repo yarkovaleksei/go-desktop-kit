@@ -53,6 +53,7 @@
 | --- | --- |
 | [`release`](../release) | Собирает выпуск приложения для GitHub Releases: логика инструмента cmd/relkit. |
 | [`cmd/relkit`](../cmd/relkit) | Собирает выпуск приложения для GitHub Releases под именами из updater.Naming. |
+| [`internal/fakegh`](../internal/fakegh) | Подменяет GitHub CLI в тестах: тестовый бинарь, запущенный под именем gh, отвечает из файла состояния. |
 
 ## Проверки репозитория
 
