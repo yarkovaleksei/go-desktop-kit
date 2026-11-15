@@ -23,10 +23,10 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
-	"slices"
 	"strings"
 	"time"
 
+	"github.com/yarkovaleksei/go-desktop-kit/internal/appimageenv"
 	"github.com/yarkovaleksei/go-desktop-kit/procrun"
 )
 
@@ -189,7 +189,7 @@ func (o opener) runAnyCode(ctx context.Context, c procrun.Command) error {
 }
 
 func (o opener) start(ctx context.Context, c procrun.Command, checkCode bool) error {
-	c.Env = cleanEnv(o.environ())
+	c.Env = appimageenv.Clean(o.environ())
 	c.StderrLimit = stderrLimit
 	res, running, err := o.spawn(ctx, c, wait)
 	if err != nil || running || !checkCode || res.Code == 0 {
@@ -210,50 +210,4 @@ func firstLine(s string) string {
 		}
 	}
 	return ""
-}
-
-// appImageVars — переменные, которые AppRun и Wails задают для самого
-// приложения; запущенным программам они мешают: GTK и WebKit искали бы
-// модули внутри AppImage.
-var appImageVars = []string{
-	"APPDIR", "APPIMAGE", "ARGV0", "OWD",
-	"GSETTINGS_SCHEMA_DIR", "WEBKIT_INJECTED_BUNDLE_PATH", "WEBKIT_DISABLE_DMABUF_RENDERER",
-	"GTK_DATA_PREFIX", "GTK_EXE_PREFIX", "GTK_PATH", "GTK_IM_MODULE_FILE", "GTK_THEME",
-	"GDK_PIXBUF_MODULE_FILE", "GI_TYPELIB_PATH", "GIO_MODULE_DIR",
-}
-
-// pathLists — переменные-списки путей, из которых убираются каталоги $APPDIR.
-var pathLists = []string{"PATH", "LD_LIBRARY_PATH", "XDG_DATA_DIRS"}
-
-// cleanEnv возвращает окружение без следов AppImage. Вне AppImage (APPDIR не
-// задан) окружение не меняется.
-func cleanEnv(env []string) []string {
-	appdir := ""
-	for _, kv := range env {
-		if v, ok := strings.CutPrefix(kv, "APPDIR="); ok {
-			appdir = filepath.Clean(v)
-		}
-	}
-	if appdir == "" || appdir == "." {
-		return env
-	}
-	out := make([]string, 0, len(env))
-	for _, kv := range env {
-		k, v, _ := strings.Cut(kv, "=")
-		switch {
-		case slices.Contains(appImageVars, k):
-			continue
-		case slices.Contains(pathLists, k):
-			parts := slices.DeleteFunc(filepath.SplitList(v), func(p string) bool {
-				p = filepath.Clean(p)
-				return p == "." || p == appdir || strings.HasPrefix(p, appdir+string(filepath.Separator))
-			})
-			if len(parts) == 0 {
-				continue
-			}
-			kv = k + "=" + strings.Join(parts, string(filepath.ListSeparator))
-		}
-		out = append(out, kv)
-	}
-	return out
 }
