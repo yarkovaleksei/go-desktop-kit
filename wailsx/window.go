@@ -73,16 +73,18 @@ func screenOf(b windowstate.Rect, areas []windowstate.Rect) int {
 	return best
 }
 
-// TrackWindow запоминает обычные границы и развёрнутость окна w по мере
-// изменения и записывает их в path, когда окно прячется или закрывается и
-// когда приложение завершается. Свёрнутое и полноэкранное окно границ не
-// меняет, у развёрнутого сохраняются границы до разворота.
+// TrackWindow запоминает обычные границы и развёрнутость окна w и записывает
+// их в path, когда окно закрывается или прячется и когда приложение
+// завершается. Свёрнутое и полноэкранное окно границ не меняет, у
+// развёрнутого сохраняются границы до разворота.
 //
-// Запись не завязана на перехват закрытия: хуки Wails выполняются до первого
-// отменившего, и трей, прячущий окно, не дал бы сохранить его границы.
+// Вызывать до SetupTray. Границы перечитываются в хуке закрытия, а хуки Wails
+// выполняются по порядку до первого отменившего: хук трея, прячущий окно,
+// должен идти после. Положение перечитывается и при выходе, пока окно видно:
+// на Linux (GTK 4) событие перемещения окна не приходит.
 func TrackWindow(w *application.WebviewWindow, path string) {
 	t := &windowTracker{path: path}
-	observe := func(*application.WindowEvent) {
+	observe := func() {
 		t.observe(w.IsMinimised(), w.IsFullscreen(), w.IsMaximised(), fromRect(w.Bounds()))
 	}
 	for _, ev := range []events.WindowEventType{
@@ -92,13 +94,21 @@ func TrackWindow(w *application.WebviewWindow, path string) {
 		events.Common.WindowMaximise,
 		events.Common.WindowUnMaximise,
 	} {
-		w.OnWindowEvent(ev, observe)
+		w.OnWindowEvent(ev, func(*application.WindowEvent) { observe() })
 	}
-	save := func(*application.WindowEvent) { t.save() }
-	w.OnWindowEvent(events.Common.WindowHide, save)
-	w.OnWindowEvent(events.Common.WindowClosing, save)
+	w.RegisterHook(events.Common.WindowClosing, func(*application.WindowEvent) {
+		observe()
+		t.save()
+	})
+	// Спрятанное окно читать нельзя: его границы уже недостоверны.
+	w.OnWindowEvent(events.Common.WindowHide, func(*application.WindowEvent) { t.save() })
 	if a := application.Get(); a != nil {
-		a.OnShutdown(func() { t.save() })
+		a.OnShutdown(func() {
+			if w.IsVisible() {
+				observe()
+			}
+			t.save()
+		})
 	}
 }
 

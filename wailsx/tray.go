@@ -51,6 +51,9 @@ func TrayAvailable() bool { return trayAvailable() }
 // Возвращённая quit завершает приложение в обход перехвата — её зовёт пункт
 // «Выйти». Без трея значок не создаётся и закрытие окна всегда завершает
 // приложение: иначе до спрятанного окна было бы не добраться.
+//
+// TrackWindow вызывается раньше SetupTray: хук трея отменяет закрытие, и
+// хуки, добавленные после него, при прятанье окна не выполняются.
 func SetupTray(a *application.App, w *application.WebviewWindow, o TrayOptions) (tray *Tray, quit func()) {
 	var quitting atomic.Bool
 	quit = func() {
