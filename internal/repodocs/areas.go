@@ -32,6 +32,11 @@ var Areas = []kitdocs.Area{
 		Packages: []string{"updater"},
 	},
 	{
+		Title:    "Выпуск",
+		Docs:     []string{"README.md#пакеты", "CHANGELOG.md"},
+		Packages: []string{"release", "cmd/relkit"},
+	},
+	{
 		Title:    "Проверки репозитория",
 		Docs:     []string{"AGENTS.md#правила-репозитория", "AGENTS.md#команды"},
 		Packages: []string{"repodocs", "internal/repodocs", "internal/archtest"},

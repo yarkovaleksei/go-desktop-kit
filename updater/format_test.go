@@ -159,3 +159,24 @@ func TestDetectFormat(t *testing.T) {
 		}
 	})
 }
+
+func TestFormatGOOS(t *testing.T) {
+	want := map[Format]string{
+		FormatDeb: "linux", FormatRPM: "linux", FormatArch: "linux", FormatAppImage: "linux",
+		FormatDMG: "darwin", FormatNSIS: "windows", FormatExe: "windows",
+		FormatNone: "", Format("snap"): "",
+	}
+	for f, goos := range want {
+		if got := f.GOOS(); got != goos {
+			t.Errorf("%q.GOOS() = %q, ждали %q", f, got, goos)
+		}
+	}
+	all := Formats()
+	if !slices.Equal(all, formats) {
+		t.Errorf("Formats() = %v", all)
+	}
+	all[0] = FormatNone
+	if Formats()[0] != FormatDeb {
+		t.Error("Formats() отдаёт внутренний срез: правка вызывающего меняет список")
+	}
+}

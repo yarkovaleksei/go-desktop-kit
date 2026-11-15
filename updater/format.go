@@ -31,8 +31,12 @@ func parseFormat(s string) Format {
 	return FormatNone
 }
 
-// goos — система, для которой собирается пакет формата f.
-func (f Format) goos() string {
+// Formats — все известные форматы в порядке выпуска (D-023).
+func Formats() []Format { return append([]Format(nil), formats...) }
+
+// GOOS — система, для которой собирается пакет формата f (значение
+// runtime.GOOS); пусто для FormatNone и неизвестного формата.
+func (f Format) GOOS() string {
 	switch f {
 	case FormatDeb, FormatRPM, FormatArch, FormatAppImage:
 		return "linux"
@@ -128,7 +132,7 @@ var sumsFiles = []struct{ goos, name string }{
 // для FormatNone и неизвестного формата.
 func (n Naming) Sums(f Format) string {
 	for _, s := range sumsFiles {
-		if s.goos == f.goos() {
+		if s.goos == f.GOOS() {
 			return s.name
 		}
 	}
@@ -159,7 +163,7 @@ func (n Naming) All(version string, formats []Format) []string {
 			continue
 		}
 		seen[f] = true
-		systems[f.goos()] = true
+		systems[f.GOOS()] = true
 		out = append(out, name)
 	}
 	for _, s := range sumsFiles {
@@ -188,7 +192,7 @@ func (n Naming) DetectFormat(built, goos, exe, appImage string, read func(string
 	if built != "" {
 		f := parseFormat(built)
 		switch {
-		case f == FormatNone || f.goos() != goos:
+		case f == FormatNone || f.GOOS() != goos:
 			return FormatNone
 		case f == FormatAppImage && appImage == "":
 			return FormatNone
