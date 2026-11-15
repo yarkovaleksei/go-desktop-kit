@@ -38,6 +38,8 @@ type fakeGitHub struct {
 	t        *testing.T
 	server   *httptest.Server
 	requests atomic.Int64
+	inflight atomic.Int64 // идущие скачивания вложений
+	peak     atomic.Int64 // наибольшее число одновременных скачиваний
 
 	mu         sync.Mutex
 	status     int    // ответ API; 0 — 200
@@ -125,6 +127,10 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 		if a.Name != name {
 			continue
 		}
+		if n := g.inflight.Add(1); n > g.peak.Load() {
+			g.peak.Store(n)
+		}
+		defer g.inflight.Add(-1)
 		if g.hold != nil {
 			hold := g.hold
 			_, _ = w.Write(a.body[:1])
@@ -162,4 +168,12 @@ func (g *fakeGitHub) client() *Client {
 		return base.RoundTrip(clone)
 	})}
 	return &Client{Repo: fakeRepo, UserAgent: "demo-test", HTTP: hc}
+}
+
+// releaseFiles — пакет формата f версии v с содержимым body и файл сумм
+// его системы.
+func releaseFiles(f Format, v string, body []byte) map[string][]byte {
+	n := Naming{App: "demo"}
+	name, _ := n.Asset(v, f)
+	return map[string][]byte{name: body, n.Sums(f): []byte(sha(body) + "  " + name + "\n")}
 }
