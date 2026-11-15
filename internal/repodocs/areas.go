@@ -37,6 +37,12 @@ var Areas = []kitdocs.Area{
 		Packages: []string{"release", "cmd/relkit", "internal/fakegh"},
 	},
 	{
+		Title:    "Загрузчик AppImage",
+		Docs:     []string{"cmd/appimage-bootstrap/README.md", "README.md#пакеты", "CHANGELOG.md"},
+		Packages: []string{"cmd/appimage-bootstrap"},
+		Paths:    []string{"cmd/appimage-bootstrap/AppRun"},
+	},
+	{
 		Title:    "Проверки репозитория",
 		Docs:     []string{"AGENTS.md#правила-репозитория", "AGENTS.md#команды"},
 		Packages: []string{"repodocs", "internal/repodocs", "internal/archtest"},

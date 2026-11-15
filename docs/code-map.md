@@ -55,6 +55,16 @@
 | [`cmd/relkit`](../cmd/relkit) | Собирает выпуск приложения для GitHub Releases под именами из updater.Naming. |
 | [`internal/fakegh`](../internal/fakegh) | Подменяет GitHub CLI в тестах: тестовый бинарь, запущенный под именем gh, отвечает из файла состояния. |
 
+## Загрузчик AppImage
+
+Документы: [cmd/appimage-bootstrap/README.md](../cmd/appimage-bootstrap/README.md), [README.md#пакеты](../README.md#пакеты), [CHANGELOG.md](../CHANGELOG.md).
+
+| Пакет | Назначение |
+| --- | --- |
+| [`cmd/appimage-bootstrap`](../cmd/appimage-bootstrap) | Готовит AppArmor до запуска приложения из AppImage, чтобы песочница WebKit могла создать user namespaces. |
+
+Ещё: [`cmd/appimage-bootstrap/AppRun`](../cmd/appimage-bootstrap/AppRun).
+
 ## Проверки репозитория
 
 Документы: [AGENTS.md#правила-репозитория](../AGENTS.md#правила-репозитория), [AGENTS.md#команды](../AGENTS.md#команды).

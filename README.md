@@ -24,7 +24,7 @@
 | `updater` | Обновление через GitHub Releases: проверка, скачивание со сверкой SHA-256, установка по формату пакета | готов |
 | `repodocs` | Карта кода и проверка документов: ссылки, якоря, пути, задачи Taskfile, скрипты yarn | готов |
 | `release`, `cmd/relkit` | Инструмент выпуска: сбор пакетов под именами `updater.Naming`, файлы сумм, состав выпуска | в работе: `collect`, `names`, `plan`, `verify`, `promote` |
-| `appimage-bootstrap` (команда в `cmd/`) | Загрузчик AppImage | планируется |
+| `cmd/appimage-bootstrap` | Загрузчик AppImage: профиль AppArmor для песочницы WebKit до запуска окна, образец `AppRun` ([описание](cmd/appimage-bootstrap/README.md)) | готов |
 | `wailsx` | Связка с Wails v3 | планируется |
 
 ## updater
