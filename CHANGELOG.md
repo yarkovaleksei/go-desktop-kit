@@ -2,7 +2,9 @@
 
 Формат: разделы по версиям, новые сверху. До `v1.0.0` несовместимое изменение API поднимает minor и описывается здесь.
 
-## Не выпущено
+## v0.1.0
+
+Первая версия: пакеты основы, системы, обновления, инструменты выпуска и связка с Wails v3.0.0. Вручную проверено на Linux; под Windows проходит `go vet`. На Windows и macOS проверки запускает job CI `check`.
 
 ### Добавлено
 
@@ -20,5 +22,10 @@
 - `updater` — `Naming` (имена вложений, `DetectFormat`), `Newer`, `ParseSums`, `Client.Latest` и `Manager` (`Check`, `Download`, `Cancel`, `Install`, `Close`): обновление через GitHub Releases для deb, rpm, Arch, AppImage, dmg, NSIS и переносимого exe; сверка SHA-256 с файлом сумм и `digest`, только хосты GitHub, замена AppImage с перезапуском на Linux. `Formats` и `Format.GOOS` — список форматов и система формата.
 - `release` и `cmd/relkit` — `Collect`: собранные пакеты системы под именами из `updater.Naming` и `SHA256SUMS-<os>.txt` в формате `sha256sum`; `Names` — полный состав выпуска. `Plan` — состояние перед выпуском только на чтение; `Verify` — сверка вложений выпуска с полным составом по `digest` из GitHub API без скачивания пакетов; `Promote` — публикация черновика как latest между двумя сверками. GitHub — через `gh`, Git — через `git`. Команды `relkit collect`, `names`, `plan`, `verify`, `promote`.
 - `wailsx` — `UpdatesService` (`Status`, `Check` со сроком 20 с, `Download` в фоне со сроком 30 мин, `Cancel`, `Install`, `ServiceShutdown`) над `updater.Manager`; событие `update:status` с типом `updater.Status`; после установщика и замены AppImage приложение выходит через 300 мс. `Emit` — событие во все окна; `Opener` — действия системы для `updater`: выделение файла средствами Wails, установщик вне привязки к приложению.
-- `wailsx` — рабочий стол: `SetupTray` и `Tray.Refresh` (значок, меню, прятанье окна при закрытии по `HideOnClose`; без трея закрытие завершает приложение), `TrayAvailable`, `HiddenFlag` и `StartHidden`, `SingleInstance` с идентификатором по каталогу настроек, `Notifier`, `Autostart` (Linux — XDG, Windows и macOS — Wails, аргумент `--hidden`), `RestoreWindow` и `TrackWindow` поверх `windowstate`.
+- `wailsx` — рабочий стол: `SetupTray` и `Tray.Refresh` (значок, меню, прятанье окна при закрытии по `HideOnClose`; без трея закрытие завершает приложение), `TrayAvailable`, `HiddenFlag` и `StartHidden`, `SingleInstance` с идентификатором по каталогу настроек, `Notifier`, `Autostart` (Linux — XDG, Windows и macOS — Wails, аргумент `--hidden`), `RestoreWindow` и `TrackWindow` поверх `windowstate`: границы окна перечитываются при закрытии и выходе, `TrackWindow` вызывается до `SetupTray`.
 - `cmd/appimage-bootstrap` — загрузчик AppImage: при запрете AppArmor на user namespaces спрашивает согласия и ставит через `pkexec` профиль только для этого файла AppImage, код 20 — перезапуск; образец `AppRun`. Имя приложения и название вшиваются `-ldflags -X`. Песочница WebKit не отключается.
+
+### Известные ограничения
+
+- `wailsx.RestoreWindow` на Linux не восстанавливает главное окно: до `App.Run` Wails не знает экранов, и сохранённые границы отвергаются. Сохраняет их `TrackWindow` верно.
+- На Linux (GTK 4) Wails v3.0.0 непостоянно применяет начальные `Width` и `Height` и не применяет `StartState: WindowStateMaximised`.
