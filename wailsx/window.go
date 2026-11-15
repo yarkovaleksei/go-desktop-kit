@@ -2,7 +2,9 @@ package wailsx
 
 import (
 	"log/slog"
+	"runtime"
 	"sync"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 	"github.com/wailsapp/wails/v3/pkg/events"
@@ -15,17 +17,147 @@ import (
 // подставляются, только если windowstate.Usable принял их для текущих
 // экранов и минимума o.MinWidth×o.MinHeight; иначе остаются умолчания o.
 // Развёрнутое окно разворачивается и тогда, когда границы не подошли.
+//
+// То, что до запуска применить нельзя, RestoreWindow оставляет TrackWindow с
+// тем же path: на Linux (GTK 4) до App.Run экранов нет, а Width, Height и
+// StartState окна применяются непостоянно, поэтому размер, положение и
+// разворот ставятся ещё раз, когда окно готово (lateApply).
 func RestoreWindow(a *application.App, o *application.WebviewWindowOptions, path string) {
 	st, ok := windowstate.Load(path)
-	if !ok {
-		return
+	p := lateWindow{
+		state: st, saved: ok,
+		width: o.Width, height: o.Height, minWidth: o.MinWidth, minHeight: o.MinHeight,
 	}
+	if ok {
+		var screens []*application.Screen
+		if a != nil {
+			screens = a.Screen.GetAll()
+		}
+		p.applied = applyWindowState(o, st, screens)
+	}
+	late.Store(path, p)
+}
+
+// late — что RestoreWindow оставил для TrackWindow, по пути файла состояния.
+var late sync.Map
+
+// lateWindow — сохранённое состояние и умолчания окна для lateApply.
+type lateWindow struct {
+	state   windowstate.State
+	saved   bool // в файле было состояние
+	applied bool // RestoreWindow подставил сохранённые границы в параметры окна
+
+	width, height, minWidth, minHeight int
+}
+
+// needsLate сообщает, нужно ли ставить размер и положение после показа окна:
+// на Linux — всегда (начальный размер GTK 4 применяется через раз), на других
+// ОС — если сохранённые границы до запуска подставить не удалось.
+func needsLate(goos string, p lateWindow) bool {
+	return goos == "linux" || (p.saved && !p.applied)
+}
+
+// lateTarget — что поставить окну, когда экраны известны: сохранённые
+// абсолютные границы, если они годны для screens, иначе только размер по
+// умолчанию; и нужно ли развернуть окно.
+func lateTarget(p lateWindow, screens []*application.Screen) (b windowstate.Rect, haveBounds, maximise bool) {
+	o := application.WebviewWindowOptions{Width: p.width, Height: p.height, MinWidth: p.minWidth, MinHeight: p.minHeight}
+	if p.saved && applyWindowState(&o, p.state, screens) {
+		a := o.Screen.WorkArea
+		b = windowstate.Rect{X: a.X + o.X, Y: a.Y + o.Y, Width: o.Width, Height: o.Height}
+		haveBounds = true
+	} else {
+		b = windowstate.Rect{Width: p.width, Height: p.height}
+	}
+	return b, haveBounds, o.StartState == application.WindowStateMaximised
+}
+
+// Повторы lateApply: GTK 4 применяет размер, только когда окно устоялось,
+// и момент этот заранее не известен. Результат проверяется и при отказе
+// ставится снова.
+const (
+	lateAttempts = 10
+	lateDelay    = 200 * time.Millisecond
+)
+
+// maxFrameOffset — наибольшая поправка положения за попытку. SetPosition в
+// GTK 4 ставит внешний угол окна, а Bounds отдаёт угол содержимого: разница —
+// высота заголовка. Большее расхождение — не заголовок, а отказ оконного
+// менеджера, и окно за ним не двигается.
+const maxFrameOffset = 100
+
+// lateCheck сравнивает фактические границы got с целью b и возвращает, готово
+// ли окно, и положение для следующего SetPosition: pos, сдвинутое на
+// расхождение, если оно похоже на смещение заголовка.
+func lateCheck(b windowstate.Rect, haveBounds bool, pos, got windowstate.Rect) (bool, windowstate.Rect) {
+	sizeOK := got.Width == b.Width && got.Height == b.Height
+	if !haveBounds {
+		return sizeOK, pos
+	}
+	dx, dy := got.X-b.X, got.Y-b.Y
+	if dx == 0 && dy == 0 {
+		return sizeOK, pos
+	}
+	if abs(dx) <= maxFrameOffset && abs(dy) <= maxFrameOffset {
+		pos.X -= dx
+		pos.Y -= dy
+	}
+	return false, pos
+}
+
+func abs(v int) int {
+	if v < 0 {
+		return -v
+	}
+	return v
+}
+
+// lateApply ставит окну размер и положение из p по уже известным экранам и
+// разворачивает его, если оно было развёрнуто. Окно без годных сохранённых
+// границ получает размер по умолчанию и встаёт по центру.
+//
+// Перед разворотом границы закрепляются в t: Wails снимает ограничения
+// размера, и до того как окно станет развёрнутым, GTK показывает его с
+// размером по умолчанию — эти промежуточные границы запоминать нельзя.
+func lateApply(w *application.WebviewWindow, p lateWindow, t *windowTracker) {
 	var screens []*application.Screen
-	if a != nil {
+	if a := application.Get(); a != nil {
 		screens = a.Screen.GetAll()
 	}
-	applyWindowState(o, st, screens)
+	b, haveBounds, maximise := lateTarget(p, screens)
+	if b.Width > 0 && b.Height > 0 {
+		pos := windowstate.Rect{X: b.X, Y: b.Y}
+		for i := 0; i < lateAttempts; i++ {
+			// GTK меняет размер, только если размер по умолчанию изменился:
+			// повтор того же значения ничего не делает, поэтому сначала соседнее.
+			w.SetSize(b.Width, b.Height-1)
+			w.SetSize(b.Width, b.Height)
+			if haveBounds {
+				w.SetPosition(pos.X, pos.Y)
+			} else {
+				w.Center()
+			}
+			time.Sleep(lateDelay)
+			got := fromRect(w.Bounds())
+			var ok bool
+			ok, pos = lateCheck(b, haveBounds, pos, got)
+			if ok {
+				break
+			}
+		}
+	}
+	if maximise {
+		if t != nil && b.Width > 0 && b.Height > 0 && haveBounds {
+			t.pin(b, pinTimeout)
+		}
+		w.Maximise()
+	}
 }
+
+// pinTimeout — сколько закреплённые границы ждут разворота окна. Если
+// оконный менеджер окно так и не развернул, дальше границы снова следуют за
+// окном.
+const pinTimeout = 2 * time.Second
 
 // applyWindowState подставляет состояние st в o и сообщает, подставлены ли
 // границы. Положение задаётся экраном и смещением от его рабочей области:
@@ -82,8 +214,15 @@ func screenOf(b windowstate.Rect, areas []windowstate.Rect) int {
 // выполняются по порядку до первого отменившего: хук трея, прячущий окно,
 // должен идти после. Положение перечитывается и при выходе, пока окно видно:
 // на Linux (GTK 4) событие перемещения окна не приходит.
+//
+// Если для path вызывался RestoreWindow, TrackWindow доводит его работу: на
+// Linux ставит размер, положение и разворот, когда окно готово и видно (см.
+// RestoreWindow).
 func TrackWindow(w *application.WebviewWindow, path string) {
 	t := &windowTracker{path: path}
+	if v, ok := late.LoadAndDelete(path); ok && needsLate(runtime.GOOS, v.(lateWindow)) {
+		trackLate(w, v.(lateWindow), t)
+	}
 	observe := func() {
 		t.observe(w.IsMinimised(), w.IsFullscreen(), w.IsMaximised(), fromRect(w.Bounds()))
 	}
@@ -112,6 +251,19 @@ func TrackWindow(w *application.WebviewWindow, path string) {
 	}
 }
 
+// trackLate запускает lateApply один раз: по готовности рантайма окна, если
+// окно уже видно, иначе по первому показу (запуск в трей).
+func trackLate(w *application.WebviewWindow, p lateWindow, t *windowTracker) {
+	var once sync.Once
+	apply := func() { once.Do(func() { go lateApply(w, p, t) }) }
+	w.OnWindowEvent(events.Common.WindowRuntimeReady, func(*application.WindowEvent) {
+		if w.IsVisible() {
+			apply()
+		}
+	})
+	w.OnWindowEvent(events.Common.WindowShow, func(*application.WindowEvent) { apply() })
+}
+
 // windowTracker хранит последнее известное состояние окна и пишет его в
 // файл, только когда оно изменилось.
 type windowTracker struct {
@@ -121,6 +273,26 @@ type windowTracker struct {
 	st    windowstate.State // пустые границы — обычное окно ещё не видели
 	saved windowstate.State
 	wrote bool
+	// pinUntil — до этого времени, пока окно не развёрнуто, наблюдения не
+	// меняют st (см. pin). Нулевое — закрепления нет.
+	pinUntil time.Time
+	now      func() time.Time // nil — time.Now
+}
+
+// pin закрепляет обычные границы b на время разворота окна: до первого
+// наблюдения развёрнутого окна, но не дольше timeout.
+func (t *windowTracker) pin(b windowstate.Rect, timeout time.Duration) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.st.Bounds = b
+	t.pinUntil = t.clock().Add(timeout)
+}
+
+func (t *windowTracker) clock() time.Time {
+	if t.now != nil {
+		return t.now()
+	}
+	return time.Now()
 }
 
 func (t *windowTracker) observe(minimised, fullscreen, maximised bool, b windowstate.Rect) {
@@ -129,6 +301,13 @@ func (t *windowTracker) observe(minimised, fullscreen, maximised bool, b windows
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	if !t.pinUntil.IsZero() {
+		if maximised || !t.clock().Before(t.pinUntil) {
+			t.pinUntil = time.Time{}
+		} else {
+			return // промежуточные границы до разворота
+		}
+	}
 	t.st.Maximised = maximised
 	if !maximised && b.Width > 0 && b.Height > 0 {
 		t.st.Bounds = b

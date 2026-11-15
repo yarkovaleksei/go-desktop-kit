@@ -7,6 +7,7 @@ import (
 	"slices"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/wailsapp/wails/v3/pkg/application"
 
@@ -297,4 +298,115 @@ func TestTrayRefreshWithoutTray(t *testing.T) {
 	var nilTray *Tray
 	nilTray.Refresh()
 	(&Tray{items: func() []TrayItem { return []TrayItem{{Label: "x"}} }}).Refresh()
+}
+
+// Поздняя установка окна: на Linux — всегда, на других ОС — только если
+// сохранённые границы не удалось подставить до запуска.
+func TestNeedsLate(t *testing.T) {
+	cases := []struct {
+		goos string
+		p    lateWindow
+		want bool
+	}{
+		{"linux", lateWindow{}, true},
+		{"linux", lateWindow{saved: true, applied: true}, true},
+		{"windows", lateWindow{}, false},
+		{"windows", lateWindow{saved: true, applied: true}, false},
+		{"windows", lateWindow{saved: true}, true},
+		{"darwin", lateWindow{saved: true}, true},
+	}
+	for _, c := range cases {
+		if got := needsLate(c.goos, c.p); got != c.want {
+			t.Errorf("needsLate(%s, %+v) = %v, want %v", c.goos, c.p, got, c.want)
+		}
+	}
+}
+
+// Цель поздней установки: абсолютные сохранённые границы, если они годны,
+// иначе размер по умолчанию; разворот — по сохранённому признаку.
+func TestLateTarget(t *testing.T) {
+	work := application.Rect{X: 1920, Y: 37, Width: 2560, Height: 1403}
+	screens := []*application.Screen{screen(0, 0, 1920, 1080), {Bounds: application.Rect{X: 1920, Width: 2560, Height: 1440}, WorkArea: work}}
+	base := lateWindow{width: 1280, height: 800, minWidth: 960, minHeight: 600}
+	saved := windowstate.State{Bounds: windowstate.Rect{X: 2300, Y: 200, Width: 1100, Height: 700}}
+
+	p := base
+	p.state, p.saved = saved, true
+	b, have, max := lateTarget(p, screens)
+	if !have || b != saved.Bounds || max {
+		t.Errorf("годные границы: %+v %v %v", b, have, max)
+	}
+
+	p.state.Maximised = true
+	if _, _, max := lateTarget(p, screens); !max {
+		t.Error("развёрнутое окно не развернётся")
+	}
+
+	for name, p := range map[string]lateWindow{
+		"нет файла":   base,
+		"за экранами": {state: windowstate.State{Bounds: windowstate.Rect{X: 9000, Y: 9000, Width: 1100, Height: 700}}, saved: true, width: 1280, height: 800, minWidth: 960, minHeight: 600},
+	} {
+		b, have, max := lateTarget(p, screens)
+		if have || b != (windowstate.Rect{Width: 1280, Height: 800}) || max {
+			t.Errorf("%s: %+v %v %v", name, b, have, max)
+		}
+	}
+	if _, have, _ := lateTarget(lateWindow{state: saved, saved: true, width: 1280, height: 800}, nil); have {
+		t.Error("без экранов границы годны")
+	}
+}
+
+// Расхождение на высоту заголовка поправляется сдвигом положения, большое —
+// нет; без сохранённых границ проверяется только размер.
+func TestLateCheck(t *testing.T) {
+	want := windowstate.Rect{X: 2300, Y: 200, Width: 1100, Height: 700}
+	pos := windowstate.Rect{X: 2300, Y: 200}
+
+	if ok, p := lateCheck(want, true, pos, want); !ok || p != pos {
+		t.Errorf("совпадение: %v %+v", ok, p)
+	}
+	ok, p := lateCheck(want, true, pos, windowstate.Rect{X: 2300, Y: 237, Width: 1100, Height: 700})
+	if ok || p != (windowstate.Rect{X: 2300, Y: 163}) {
+		t.Errorf("смещение заголовка: %v %+v", ok, p)
+	}
+	ok, p = lateCheck(want, true, pos, windowstate.Rect{X: 100, Y: 100, Width: 1100, Height: 700})
+	if ok || p != pos {
+		t.Errorf("отказ оконного менеджера двигает окно: %v %+v", ok, p)
+	}
+	if ok, _ := lateCheck(want, true, pos, windowstate.Rect{X: 2300, Y: 200, Width: 960, Height: 600}); ok {
+		t.Error("размер не применён, а проверка прошла")
+	}
+	def := windowstate.Rect{Width: 1280, Height: 800}
+	if ok, _ := lateCheck(def, false, windowstate.Rect{}, windowstate.Rect{X: 320, Y: 177, Width: 1280, Height: 800}); !ok {
+		t.Error("размер по умолчанию применён, а проверка не прошла")
+	}
+	if ok, _ := lateCheck(def, false, windowstate.Rect{}, windowstate.Rect{X: 480, Y: 277, Width: 960, Height: 600}); ok {
+		t.Error("окно по минимуму принято за размер по умолчанию")
+	}
+}
+
+// Закреплённые границы переживают промежуточные наблюдения до разворота,
+// после разворота окно снова отслеживается; закрепление истекает.
+func TestWindowTrackerPin(t *testing.T) {
+	now := time.Date(2026, 11, 15, 12, 0, 0, 0, time.UTC)
+	tr := &windowTracker{path: filepath.Join(t.TempDir(), "window.json"), now: func() time.Time { return now }}
+	restored := windowstate.Rect{X: 2300, Y: 200, Width: 1100, Height: 700}
+	tr.pin(restored, 2*time.Second)
+	tr.observe(false, false, false, windowstate.Rect{X: 2300, Y: 237, Width: 1280, Height: 763})
+	tr.observe(false, false, true, windowstate.Rect{X: 1920, Y: 69, Width: 3440, Height: 1371})
+	if tr.st.Bounds != restored || !tr.st.Maximised {
+		t.Fatalf("после разворота: %+v", tr.st)
+	}
+	moved := windowstate.Rect{X: 2400, Y: 300, Width: 1000, Height: 650}
+	tr.observe(false, false, false, moved)
+	if tr.st.Bounds != moved || tr.st.Maximised {
+		t.Errorf("после восстановления окна: %+v", tr.st)
+	}
+
+	tr.pin(restored, 2*time.Second)
+	now = now.Add(3 * time.Second)
+	tr.observe(false, false, false, moved)
+	if tr.st.Bounds != moved {
+		t.Errorf("закрепление не истекло: %+v", tr.st)
+	}
 }
