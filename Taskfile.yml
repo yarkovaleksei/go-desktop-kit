@@ -1,0 +1,44 @@
+version: '3'
+
+# Задачи go-desktop-kit. Запуск: `task <имя>`, если Task установлен,
+# или `wails3 task <имя>`. Без Task те же команды запускаются напрямую
+# в оболочке — они перечислены в AGENTS.md.
+
+tasks:
+  test:
+    summary: Тесты всех пакетов с детектором гонок
+    cmds:
+      - go test -race ./...
+
+  lint:
+    summary: gofmt, go vet и staticcheck
+    cmds:
+      - cmd: |
+          unformatted=$(gofmt -l $(git ls-files --cached --others --exclude-standard '*.go'))
+          if [ -n "$unformatted" ]; then echo "Не отформатировано gofmt:"; echo "$unformatted"; exit 1; fi
+      - go vet ./...
+      - go tool staticcheck ./...
+
+  fmt:
+    summary: Отформатировать Go-код
+    cmds:
+      - gofmt -w $(git ls-files --cached --others --exclude-standard '*.go')
+
+  docs:map:
+    summary: Перегенерировать docs/code-map.md
+    # Генератор карты кода — пакет repodocs (этап 05 плана). До него задача — заглушка.
+    cmds:
+      - echo "docs:map появится вместе с пакетом repodocs; пока карты кода нет"
+
+  check:docs:
+    summary: Проверить, что docs/code-map.md совпадает с кодом
+    # Проверка — пакет repodocs (этап 05 плана). До него задача — заглушка.
+    cmds:
+      - echo "check:docs появится вместе с пакетом repodocs; пока проверять нечего"
+
+  check:
+    summary: Все проверки перед коммитом — линтеры, тесты, документы
+    cmds:
+      - task: lint
+      - task: test
+      - task: check:docs

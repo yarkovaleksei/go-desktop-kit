@@ -1,0 +1,17 @@
+# Редактор
+.vscode
+.idea
+
+# Task и сборка
+.task/
+bin/
+dist/
+
+# Go
+*.test
+*.out
+coverage.*
+
+# Системное
+.DS_Store
+Thumbs.db
