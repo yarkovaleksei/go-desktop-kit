@@ -26,15 +26,14 @@ tasks:
 
   docs:map:
     summary: Перегенерировать docs/code-map.md
-    # Генератор карты кода — пакет repodocs (этап 05 плана). До него задача — заглушка.
+    # Области карты — internal/repodocs/areas.go, описания — комментарии пакетов.
     cmds:
-      - echo "docs:map появится вместе с пакетом repodocs; пока карты кода нет"
+      - go test ./internal/repodocs -run TestCodeMap -update
 
   check:docs:
-    summary: Проверить, что docs/code-map.md совпадает с кодом
-    # Проверка — пакет repodocs (этап 05 плана). До него задача — заглушка.
+    summary: Сверить docs/code-map.md с кодом, проверить ссылки, пути и задачи в документах
     cmds:
-      - echo "check:docs появится вместе с пакетом repodocs; пока проверять нечего"
+      - go test -count=1 ./internal/repodocs
 
   check:
     summary: Все проверки перед коммитом — линтеры, тесты, документы
