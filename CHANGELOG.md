@@ -14,3 +14,6 @@
 - `smoke` — `Result` и `Report`: отчёт проверки запуска, первый исход побеждает.
 - `autostart` — автозапуск на Linux по XDG, `Executable` с учётом `APPIMAGE`.
 - `windowstate` — `Load`, `Save` и `Usable` для размера и положения окна.
+- `procrun` — `Exec` (Runner): запуск без shell с таймаутом (`ErrTimeout`), отменой (`ErrCanceled`), захватом хвоста вывода и завершением дерева процессов; на Linux программа завершается вместе с приложением, на Windows — объект задания и запуск без окна консоли. `Logged` пишет запуски в slog через `redact`. `Spawn` — запуск вне привязки к приложению с коротким ожиданием быстрой ошибки; `StartDetached`, `KillTree`.
+- `opener` — `Open`, `Reveal`, `URL` (только `http` и `https`), `Terminal`, `NearestDir`; запуск через `procrun.Spawn`, окружение без переменных AppImage и каталогов `$APPDIR`.
+- `applog` — `Open`, `Logger`, `Recent`, `PreviousCrash`, `Close`: журнал с ротацией по размеру, права 0700/0600, маркер сеанса `session.json`.
