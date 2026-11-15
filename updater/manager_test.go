@@ -634,3 +634,50 @@ func TestDownloadDirFailures(t *testing.T) {
 		})
 	}
 }
+
+// Итоговый статус уходит в OnChange, когда Manager уже свободен: получатель
+// может сразу начать следующую операцию. Цепочка Check → Download → Install
+// идёт целиком из OnChange, каждый статус приходит один раз и по порядку.
+func TestOnChangeChainsOperations(t *testing.T) {
+	ctx := context.Background()
+	g := newFakeGitHub(t, "v0.7.0", releaseFiles(FormatNSIS, "0.7.0", []byte("установщик")))
+	var (
+		m          *Manager
+		seen       []Status
+		installErr = errors.New("Install не вызывался")
+	)
+	m, op, _ := newManager(t, g, FormatNSIS, "0.6.0", func(st Status) {
+		seen = append(seen, st)
+		switch st.State {
+		case StateAvailable:
+			if got := m.Download(ctx); got.State != StateReady {
+				t.Errorf("Download из OnChange: %+v", got)
+			}
+		case StateReady:
+			_, installErr = m.Install(ctx)
+		}
+	})
+	m.Check(ctx)
+	if installErr != nil {
+		t.Fatalf("Install из OnChange: %v", installErr)
+	}
+	op.mu.Lock()
+	got := slices.Clone(op.calls)
+	op.mu.Unlock()
+	if len(got) != 1 || !strings.HasPrefix(got[0], "run ") {
+		t.Errorf("вызовы Opener: %v", got)
+	}
+	var states []State
+	for i, st := range seen {
+		if st.State != StateDownloading || i == 0 || seen[i-1].State != StateDownloading {
+			states = append(states, st.State)
+		}
+		if i > 0 && st.Revision <= seen[i-1].Revision {
+			t.Errorf("Revision не растёт: %d после %d", st.Revision, seen[i-1].Revision)
+		}
+	}
+	want := []State{StateChecking, StateAvailable, StateDownloading, StateReady}
+	if !slices.Equal(states, want) {
+		t.Errorf("статусы: %v, want %v", states, want)
+	}
+}

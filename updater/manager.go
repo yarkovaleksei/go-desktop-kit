@@ -72,7 +72,7 @@ type Options struct {
 	AppImage string // путь заменяемого AppImage (APPIMAGE) для FormatAppImage (D-047)
 	Client   *Client
 	Opener   Opener
-	OnChange func(Status) // вызывается при каждой смене статуса, вне замка
+	OnChange func(Status) // при каждой смене статуса, вне замка; итоговый статус операции — когда Manager уже свободен
 	Log      *slog.Logger
 }
 
@@ -92,6 +92,7 @@ type Manager struct {
 	file    string  // готовый пакет
 	sum     string  // его SHA-256
 	busy    bool    // идёт Check, Download или Install
+	sent    uint64  // Revision последнего статуса, ушедшего в OnChange
 	closed  bool
 	cancel  context.CancelFunc
 	wg      sync.WaitGroup
@@ -133,7 +134,8 @@ func (m *Manager) update(f func(*Status)) Status {
 	return m.st
 }
 
-// set меняет статус и сообщает об этом вне замка.
+// set меняет статус и сообщает об этом вне замка. Так уходят промежуточные
+// статусы операции; итоговый задаёт settle.
 func (m *Manager) set(f func(*Status)) Status {
 	m.mu.Lock()
 	st := m.update(f)
@@ -142,7 +144,18 @@ func (m *Manager) set(f func(*Status)) Status {
 	return st
 }
 
+// settle задаёт итоговый статус операции, не сообщая о нём: его отправит
+// end, когда Manager освободится.
+func (m *Manager) settle(f func(*Status)) Status {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	return m.update(f)
+}
+
 func (m *Manager) notify(st Status) {
+	m.mu.Lock()
+	m.sent = max(m.sent, st.Revision)
+	m.mu.Unlock()
 	if m.opt.OnChange != nil {
 		m.opt.OnChange(st)
 	}
@@ -162,13 +175,19 @@ func (m *Manager) begin(ctx context.Context, can func() bool) (context.Context, 
 	return ctx, m.st, true
 }
 
-// end освобождает Manager после операции.
+// end освобождает Manager после операции и только потом сообщает её итоговый
+// статус: получатель OnChange может сразу начать следующую операцию —
+// Install после ready, Download после failed.
 func (m *Manager) end() {
+	defer m.wg.Done()
 	m.mu.Lock()
 	m.cancel()
 	m.busy, m.cancel = false, nil
+	st, pending := m.st, m.st.Revision != m.sent
 	m.mu.Unlock()
-	m.wg.Done()
+	if pending {
+		m.notify(st)
+	}
 }
 
 // failure — ошибка для статуса. Чужая ошибка получает код операции
@@ -185,7 +204,7 @@ func failure(err error, fallback string) *Failure {
 func (m *Manager) failed(err error, fallback string) Status {
 	m.opt.Log.Warn("обновление не удалось", "error", err)
 	f := failure(err, fallback)
-	return m.set(func(s *Status) { s.State, s.Error, s.Received, s.Command = StateFailed, f, 0, "" })
+	return m.settle(func(s *Status) { s.State, s.Error, s.Received, s.Command = StateFailed, f, 0, "" })
 }
 
 // Check спрашивает GitHub о последнем выпуске. Прежний выпуск забывается
@@ -209,13 +228,13 @@ func (m *Manager) Check(ctx context.Context) Status {
 		return m.failed(err, "update.network")
 	}
 	if !Newer(r.Version, m.opt.Current) {
-		return m.set(func(s *Status) { s.State, s.Latest, s.NotesURL = StateCurrent, r.Version, r.NotesURL })
+		return m.settle(func(s *Status) { s.State, s.Latest, s.NotesURL = StateCurrent, r.Version, r.NotesURL })
 	}
 	name, _ := m.naming.Asset(r.Version, m.opt.Format)
 	a, ok := r.asset(name)
 	if !ok {
 		f := &Failure{Code: "update.no-package", Params: map[string]string{"version": r.Version, "package": name}}
-		return m.set(func(s *Status) { s.State, s.Error, s.Latest, s.NotesURL = StateFailed, f, r.Version, r.NotesURL })
+		return m.settle(func(s *Status) { s.State, s.Error, s.Latest, s.NotesURL = StateFailed, f, r.Version, r.NotesURL })
 	}
 	how, _ := m.opt.Format.install()
 	m.mu.Lock()
@@ -224,7 +243,6 @@ func (m *Manager) Check(ctx context.Context) Status {
 		s.State, s.Latest, s.NotesURL, s.Package, s.Size, s.Install = StateAvailable, r.Version, r.NotesURL, a.Name, a.Size, how
 	})
 	m.mu.Unlock()
-	m.notify(st)
 	return st
 }
 
@@ -260,7 +278,6 @@ func (m *Manager) Download(ctx context.Context) Status {
 		}
 	})
 	m.mu.Unlock()
-	m.notify(st)
 	return st
 }
 
@@ -413,7 +430,7 @@ func (m *Manager) Install(ctx context.Context) (Install, error) {
 		m.file, m.sum = "", ""
 		m.mu.Unlock()
 		f := failure(err, "update.mismatch")
-		m.set(func(s *Status) { s.State, s.Error, s.Received, s.Command = StateAvailable, f, 0, "" })
+		m.settle(func(s *Status) { s.State, s.Error, s.Received, s.Command = StateAvailable, f, 0, "" })
 		return "", err
 	}
 	how, _ := m.opt.Format.install()
