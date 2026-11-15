@@ -23,7 +23,7 @@
 | `procrun` | Запуск внешних программ без shell: таймаут, отмена, завершение дерева процессов, отвязанный запуск | готов |
 | `updater` | Обновление через GitHub Releases: проверка, скачивание со сверкой SHA-256, установка по формату пакета | готов |
 | `repodocs` | Карта кода и проверка документов: ссылки, якоря, пути, задачи Taskfile, скрипты yarn | готов |
-| `release`, `cmd/relkit` | Инструмент выпуска: сбор пакетов под именами `updater.Naming`, файлы сумм, состав выпуска | в работе: `collect`, `names`, `plan`, `verify`, `promote` |
+| `release`, `cmd/relkit` | Инструмент выпуска: сбор пакетов под именами `updater.Naming`, файлы сумм, план, сверка и публикация выпуска | готов |
 | `cmd/appimage-bootstrap` | Загрузчик AppImage: профиль AppArmor для песочницы WebKit до запуска окна, образец `AppRun` ([описание](cmd/appimage-bootstrap/README.md)) | готов |
 | `wailsx` | Связка с Wails v3 | планируется |
 
@@ -74,6 +74,172 @@
 - Не проверяет подпись пакетов. Сумма SHA-256 берётся из файла сумм того же выпуска и сверяется с `digest` GitHub: доверие — к владельцу репозитория.
 - Не использует токены GitHub, не предлагает пререлизы и не откатывает версию.
 - Не проверяет обновления сам по расписанию и не держит фоновых горутин: когда проверять и как показывать статус, решает вызывающий (`wailsx`).
+
+## relkit
+
+Инструмент выпуска: собирает пакеты под именами из `updater.Naming`, показывает состояние перед выпуском, сверяет вложения выпуска на GitHub и публикует черновик. Логика — в пакете `release`, команда только разбирает флаги.
+
+### Подключение
+
+Проект добавляет инструмент директивой `tool` в свой `go.mod`:
+
+```bash
+go get -tool github.com/yarkovaleksei/go-desktop-kit/cmd/relkit@latest
+```
+
+и вызывает его как `go tool relkit <команда>`. Версия инструмента — версия модуля kit в `go.mod`, отдельной установки нет. Команды `plan`, `verify` и `promote` ходят в GitHub через [GitHub CLI](https://cli.github.com/): нужен `gh` с выполненным входом (`gh auth login`); токены relkit не читает. `plan` ещё запускает `git`.
+
+### Команды
+
+Список команд — `go tool relkit -help`, флаги команды — `go tool relkit <команда> -help`.
+
+| Команда | Что делает | Флаги |
+| --- | --- | --- |
+| `collect` | Находит в каталоге сборки пакеты одной системы, копирует их под именами `updater.Naming` и пишет `SHA256SUMS-<os>.txt` в формате `sha256sum` | `-app`, `-os` (`linux`, `darwin`, `windows`), `-version`, `-formats` (по умолчанию все форматы системы), `-from` (`bin`), `-to` (`dist`) |
+| `names` | Печатает полный состав выпуска: пакеты и файлы сумм — для README, сайта и тестов согласованности | `-app`, `-version`, `-formats` (по умолчанию все семь) |
+| `plan` | Только читает: ветка и чистота дерева, совпадает ли HEAD с веткой на сервере, прежний опубликованный выпуск и коммиты с него, последний запуск workflow проверок на HEAD, черновики, следующий patch | `-repo`, `-workflow` (`check`), `-dir` (`.`) |
+| `verify` | Сверяет вложения выпуска `v<версия>` с полным составом по метаданным GitHub API, пакеты не скачивает | `-app`, `-repo`, `-version`, `-formats` |
+| `promote` | `verify`, затем `gh release edit --draft=false --latest`, затем снова `verify` | как у `verify` |
+
+Версия везде — `X.Y.Z` без `v`, репозиторий — `owner/name`. Код выхода: 0 — успех, 1 — ошибка или непройденная сверка, 2 — неверные аргументы.
+
+`collect` узнаёт пакет по имени файла в `-from`, без подкаталогов: `*.deb`, `*.rpm`, `*.pkg.tar.zst`, `*.AppImage`, `*.dmg`, установщик NSIS — `*-installer.exe` или `*-setup.exe`, переносимый exe — прочие `*.exe`. Каждого формата должно быть ровно по одному файлу; файл, уже носящий имя из `Naming`, не мешает, поэтому `-to` может совпадать с `-from`. Пока не найдены все пакеты, ничего не пишется; повторный запуск даёт тот же результат.
+
+`verify` проверяет у каждого файла состава: файл есть, `state` — `uploaded`, есть `digest` SHA-256; `digest` пакета равен сумме из файла сумм его системы, `digest` файла сумм — его содержимому (файлы сумм — единственное, что скачивается); лишних файлов нет; выпуск не пререлиз; у опубликованного выпуска адрес файла — адрес по тегу, другой `updater` отвергнет.
+
+### Порядок выпуска
+
+relkit не создаёт выпуск и не загружает файлы: это делает workflow выпуска через `gh release create --draft` и `gh release upload`. Порядок:
+
+1. `relkit plan` — дерево чистое, HEAD отправлен, проверки на нём зелёные; выбрать версию.
+2. Тег `v<версия>`; workflow выпуска на каждой системе собирает пакеты и выполняет `relkit collect`, затем загружает `dist/*` в черновик.
+3. `relkit verify` — черновик полный и сверен.
+4. `relkit promote` — черновик опубликован как latest и сверен ещё раз.
+
+Задачи проекта — например, так:
+
+```yaml
+vars:
+  APP: desktop-app
+  REPO: owner/desktop-app
+  FORMATS: deb,rpm,arch,appimage,dmg,nsis,exe
+
+tasks:
+  release:plan:
+    cmds:
+      - go tool relkit plan -repo {{.REPO}}
+  release:verify:
+    cmds:
+      - go tool relkit verify -app {{.APP}} -repo {{.REPO}} -version {{.VERSION}} -formats {{.FORMATS}}
+  release:promote:
+    cmds:
+      - go tool relkit promote -app {{.APP}} -repo {{.REPO}} -version {{.VERSION}} -formats {{.FORMATS}}
+```
+
+## repodocs
+
+Карта кода и проверка документов для проекта-потребителя. `RenderCodeMap` и `CheckCodeMap` строят и сверяют карту `docs/code-map.md`: раздел на область, её документы, таблицы пакетов и страниц с назначением из первого предложения комментария `// Package` и JSDoc компонента страницы. Каждый Go-пакет и каждая страница обязаны быть ровно в одной области. `CheckDocs` находит в Markdown битые относительные ссылки и якоря, несуществующие пути в обратных кавычках, задачи `wails3 task <имя>`, которых нет в `Taskfile.yml` с учётом `includes`, и скрипты `yarn <скрипт>`, которых нет в `frontend/package.json`. Подробности и все поля `Config` — `go doc ./repodocs`.
+
+Проект держит таблицу областей в `internal/repodocs/areas.go`:
+
+```go
+// Package repodocs хранит таблицу областей карты кода проекта.
+package repodocs
+
+import kitdocs "github.com/yarkovaleksei/go-desktop-kit/repodocs"
+
+var Areas = []kitdocs.Area{
+	{
+		Title:    "Точка входа и граница Wails",
+		Docs:     []string{"docs/development.md#точка-входа"},
+		Packages: []string{".", "internal/app"},
+	},
+	{
+		Title: "Интерфейс: страницы",
+		Docs:  []string{"docs/ui.md"},
+		Pages: []string{"HomePage", "SettingsPage"},
+		Paths: []string{"frontend/src/components"},
+	},
+}
+```
+
+и проверяет карту и документы тестом рядом, `internal/repodocs/repodocs_test.go`:
+
+```go
+package repodocs
+
+import (
+	"flag"
+	"os"
+	"path/filepath"
+	"testing"
+
+	kitdocs "github.com/yarkovaleksei/go-desktop-kit/repodocs"
+)
+
+var update = flag.Bool("update", false, "перезаписать docs/code-map.md")
+
+const root = "../.."
+
+func config() kitdocs.Config {
+	return kitdocs.Config{
+		Root:       root,
+		Areas:      Areas,
+		PagesDir:   "frontend/src/pages",
+		MapCommand: "wails3 task docs:map",
+		SkipDirs:   []string{"frontend/dist", "frontend/bindings", "bin"},
+	}
+}
+
+func TestCodeMap(t *testing.T) {
+	if *update {
+		text, err := kitdocs.RenderCodeMap(config())
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(filepath.Join(root, "docs", "code-map.md"), []byte(text), 0o644); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	for _, p := range kitdocs.CheckCodeMap(config()) {
+		t.Error(p)
+	}
+}
+
+func TestDocs(t *testing.T) {
+	for _, p := range kitdocs.CheckDocs(config()) {
+		t.Error(p)
+	}
+}
+```
+
+Задачи:
+
+```yaml
+tasks:
+  docs:map:
+    cmds:
+      - go test ./internal/repodocs -run TestCodeMap -update
+  check:docs:
+    cmds:
+      - go test -count=1 ./internal/repodocs
+```
+
+Новый пакет или страница без строки в `Areas` делают `check:docs` красным; после правки таблицы или комментария карту перегенерирует `docs:map`. Так устроена и карта самого kit: [internal/repodocs/areas.go](internal/repodocs/areas.go), [docs/code-map.md](docs/code-map.md).
+
+## appimage-bootstrap
+
+Загрузчик AppImage, который `AppRun` запускает до приложения: при запрете AppArmor на user namespaces (Ubuntu 23.10 и новее) он с согласия пользователя ставит профиль только для этого файла AppImage, иначе окно на WebKitGTK падает при старте. Сборка — только Linux, без CGO, с именем приложения:
+
+```sh
+CGO_ENABLED=0 GOOS=linux go build -trimpath -buildvcs=false \
+  -ldflags "-s -w -X main.app=<слаг> -X main.title=<Название>" \
+  -o <AppDir>/usr/libexec/appimage-bootstrap \
+  github.com/yarkovaleksei/go-desktop-kit/cmd/appimage-bootstrap
+```
+
+Встраивание: исходный `AppRun` из AppDir переименовать в `AppRun.wails`, положить вместо него образец [cmd/appimage-bootstrap/AppRun](cmd/appimage-bootstrap/AppRun) и упаковать AppDir заново. Что делает загрузчик, коды возврата и договор с `AppRun` — в [cmd/appimage-bootstrap/README.md](cmd/appimage-bootstrap/README.md).
 
 ## Подключение
 
