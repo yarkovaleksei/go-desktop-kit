@@ -169,7 +169,8 @@ func built(f updater.Format, name string) bool {
 
 // copyAsset копирует src в dst через временный файл рядом с dst и считает
 // SHA-256. Права исполнения источника сохраняются. src и dst могут быть
-// одним файлом: копия заменяет его тем же содержимым.
+// одним файлом: копия заменяет его тем же содержимым. Источник закрывается
+// до замены: Windows не даёт переименовать файл поверх открытого.
 func copyAsset(src, dst string) (Collected, error) {
 	in, err := os.Open(src)
 	if err != nil {
@@ -191,6 +192,9 @@ func copyAsset(src, dst string) (Collected, error) {
 		err = tmp.Sync()
 	}
 	if cerr := tmp.Close(); err == nil {
+		err = cerr
+	}
+	if cerr := in.Close(); err == nil {
 		err = cerr
 	}
 	if err == nil {

@@ -7,7 +7,7 @@
 package appimageenv
 
 import (
-	"path/filepath"
+	"path"
 	"slices"
 	"strings"
 )
@@ -26,12 +26,14 @@ var appImageVars = []string{
 var pathLists = []string{"PATH", "LD_LIBRARY_PATH", "XDG_DATA_DIRS"}
 
 // Clean возвращает окружение без следов AppImage. Вне AppImage (APPDIR не
-// задан) окружение не меняется.
+// задан) окружение не меняется. AppImage бывает только на Linux, поэтому
+// пути и списки путей разбираются по правилам POSIX (path, «:») на любой ОС:
+// так тесты одинаковы везде.
 func Clean(env []string) []string {
 	appdir := ""
 	for _, kv := range env {
 		if v, ok := strings.CutPrefix(kv, "APPDIR="); ok {
-			appdir = filepath.Clean(v)
+			appdir = path.Clean(v)
 		}
 	}
 	if appdir == "" || appdir == "." {
@@ -44,14 +46,14 @@ func Clean(env []string) []string {
 		case slices.Contains(appImageVars, k):
 			continue
 		case slices.Contains(pathLists, k):
-			parts := slices.DeleteFunc(filepath.SplitList(v), func(p string) bool {
-				p = filepath.Clean(p)
-				return p == "." || p == appdir || strings.HasPrefix(p, appdir+string(filepath.Separator))
+			parts := slices.DeleteFunc(strings.Split(v, ":"), func(p string) bool {
+				p = path.Clean(p)
+				return p == "." || p == appdir || strings.HasPrefix(p, appdir+"/")
 			})
 			if len(parts) == 0 {
 				continue
 			}
-			kv = k + "=" + strings.Join(parts, string(filepath.ListSeparator))
+			kv = k + "=" + strings.Join(parts, ":")
 		}
 		out = append(out, kv)
 	}
