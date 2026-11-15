@@ -84,6 +84,9 @@ func TestLatestRejects(t *testing.T) {
 		{"тег с ведущим нулём", func(g *fakeGitHub) { g.tag = "v1.02.0" }, "update.no-release", "tag"},
 		{"чужой хост в адресе", asset(func(a *fakeAsset) { a.URL = "https://example.com/demo_1.2.0_amd64.deb" }), "update.host", ""},
 		{"http в адресе", asset(func(a *fakeAsset) { a.URL = "http://github.com/" + fakeRepo + "/releases/download/v1.2.0/" + a.Name }), "update.host", ""},
+		{"пользователь в адресе", asset(func(a *fakeAsset) {
+			a.URL = "https://user:pass@github.com/" + fakeRepo + "/releases/download/v1.2.0/" + a.Name
+		}), "update.host", ""},
 		{"порт в адресе", asset(func(a *fakeAsset) {
 			a.URL = "https://github.com:8443/" + fakeRepo + "/releases/download/v1.2.0/" + a.Name
 		}), "update.host", ""},
@@ -275,5 +278,26 @@ func TestFetchCancel(t *testing.T) {
 	n, err := c.fetch(ctx, downloadURL("v1.2.0", name), io.Discard, maxPackage, func(int64) { cancel() })
 	if c, _ := code(t, err); c != "update.canceled" || n != 1 {
 		t.Errorf("отмена после %d байт: %v", n, err)
+	}
+}
+
+// Адреса, которые fetch отвергает до запроса.
+func TestFetchRejectsAddress(t *testing.T) {
+	g := newFakeGitHub(t, "v1.2.0", nil)
+	for _, addr := range []string{
+		"http://github.com/file",
+		"https://user:pass@github.com/file",
+		"https://github.com:444/file",
+		"https://github.com/file#frag",
+		"https://example.org/file",
+		"://не-адрес",
+	} {
+		_, err := g.client().fetch(context.Background(), addr, io.Discard, maxPackage, nil)
+		if c, _ := code(t, err); c != "update.host" {
+			t.Errorf("%s: %v", addr, err)
+		}
+	}
+	if n := g.requests.Load(); n != 0 {
+		t.Errorf("запросов %d", n)
 	}
 }

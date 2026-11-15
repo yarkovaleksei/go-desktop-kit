@@ -7,6 +7,7 @@ import (
 	"log/slog"
 	"os"
 	"path/filepath"
+	"runtime"
 	"slices"
 	"strings"
 	"sync"
@@ -160,6 +161,9 @@ func TestCheckOutcomes(t *testing.T) {
 		{"своя версия новее", "0.8.0", nil, StateCurrent, ""},
 		{"сборка после тега", "0.7.0-3-gabc123", nil, StateCurrent, ""},
 		{"сборка разработки", "0.7.0-dev", nil, StateAvailable, ""},
+		{"прежний выпуск без пакета формата", "0.8.0", func(g *fakeGitHub) {
+			g.assets = slices.DeleteFunc(g.assets, func(a fakeAsset) bool { return a.Name == deb })
+		}, StateCurrent, ""},
 		{"выпуска нет", "0.6.0", func(g *fakeGitHub) { g.status = 404 }, StateFailed, "update.no-release"},
 		{"лимит API", "0.6.0", func(g *fakeGitHub) { g.status = 429 }, StateFailed, "update.rate-limited"},
 		{"нет пакета формата", "0.6.0", func(g *fakeGitHub) {
@@ -560,5 +564,73 @@ func TestShellQuote(t *testing.T) {
 		if got := shellQuote(tt.in); got != tt.want {
 			t.Errorf("shellQuote(%q) = %q, ждали %q", tt.in, got, tt.want)
 		}
+	}
+}
+
+// Обрыв соединения при заявленном Content-Length: сетевая ошибка, без
+// обрывков, повтор проходит.
+func TestDownloadInterruptedAndRetry(t *testing.T) {
+	ctx := context.Background()
+	body := []byte(strings.Repeat("x", 128<<10))
+	g := newFakeGitHub(t, "v0.7.0", releaseFiles(FormatDeb, "0.7.0", body))
+	m, _, dir := newManager(t, g, FormatDeb, "0.6.0", nil)
+	m.Check(ctx)
+	g.set(func(g *fakeGitHub) { g.cut = 1024 })
+	if st := m.Download(ctx); st.State != StateFailed || errCode(st) != "update.network" {
+		t.Fatalf("обрыв: %+v %+v", st, st.Error)
+	}
+	noParts(t, dir)
+	g.set(func(g *fakeGitHub) { g.cut = 0 })
+	if st := m.Download(ctx); st.State != StateReady {
+		t.Errorf("повтор: %+v", st)
+	}
+}
+
+// Каталог загрузок недоступен для записи: update.write, без обрывков, после
+// исправления повтор проходит.
+func TestDownloadDirFailures(t *testing.T) {
+	for _, tt := range []struct {
+		name  string
+		spoil func(t *testing.T, dir string)
+		fix   func(t *testing.T, dir string)
+	}{
+		{"на месте каталога файл", func(t *testing.T, dir string) {
+			if err := os.WriteFile(dir, []byte("x"), 0o600); err != nil {
+				t.Fatal(err)
+			}
+		}, func(t *testing.T, dir string) {
+			if err := os.Remove(dir); err != nil {
+				t.Fatal(err)
+			}
+		}},
+		{"каталог только для чтения", func(t *testing.T, dir string) {
+			if os.Geteuid() == 0 || runtime.GOOS == "windows" {
+				t.Skip("права Unix здесь не действуют")
+			}
+			if err := os.Mkdir(dir, 0o500); err != nil {
+				t.Fatal(err)
+			}
+		}, func(t *testing.T, dir string) {
+			if err := os.Chmod(dir, 0o700); err != nil {
+				t.Fatal(err)
+			}
+		}},
+	} {
+		t.Run(tt.name, func(t *testing.T) {
+			ctx := context.Background()
+			g := newFakeGitHub(t, "v0.7.0", releaseFiles(FormatDeb, "0.7.0", []byte("пакет")))
+			m, _, dir := newManager(t, g, FormatDeb, "0.6.0", nil)
+			m.Check(ctx)
+			tt.spoil(t, dir)
+			t.Cleanup(func() { _ = os.Chmod(dir, 0o700) })
+			if st := m.Download(ctx); st.State != StateFailed || errCode(st) != "update.write" {
+				t.Fatalf("Download: %+v %+v", st, st.Error)
+			}
+			tt.fix(t, dir)
+			noParts(t, dir)
+			if st := m.Download(ctx); st.State != StateReady {
+				t.Errorf("повтор: %+v", st)
+			}
+		})
 	}
 }

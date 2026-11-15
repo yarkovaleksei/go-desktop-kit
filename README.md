@@ -21,11 +21,59 @@
 | `applog` | Журнал в файл с ротацией, последние предупреждения, признак сбоя прошлого сеанса | готов |
 | `opener` | Открыть файл, папку, адрес `http`/`https`, терминал; окружение без следов AppImage | готов |
 | `procrun` | Запуск внешних программ без shell: таймаут, отмена, завершение дерева процессов, отвязанный запуск | готов |
-| `updater` | Обновление через GitHub Releases | планируется |
+| `updater` | Обновление через GitHub Releases: проверка, скачивание со сверкой SHA-256, установка по формату пакета | готов |
 | `repodocs` | Карта кода и проверка документов | планируется |
 | `release`, `cmd/relkit` | Инструмент выпуска | планируется |
 | `cmd/appimage-bootstrap` | Загрузчик AppImage | планируется |
 | `wailsx` | Связка с Wails v3 | планируется |
+
+## updater
+
+Обновление по явному действию пользователя: `Manager.Check` находит последний выпуск репозитория, `Download` скачивает пакет того формата, из которого установлена сборка, и сверяет его, `Install` ставит пакет средствами системы. Пример подключения — в комментарии пакета (`go doc ./updater`).
+
+### Имена вложений
+
+Все имена задаёт `updater.Naming`; выпуск обязан выкладывать пакеты под ними. `<app>` — `Naming.App`, `<v>` — версия без `v`.
+
+| Формат | Пакет | Файл сумм | Установка |
+| --- | --- | --- | --- |
+| `deb` | `<app>_<v>_amd64.deb` | `SHA256SUMS-linux.txt` | `command`: папка с файлом и `sudo apt install <путь>` |
+| `rpm` | `<app>-<v>.x86_64.rpm` | `SHA256SUMS-linux.txt` | `command`: `sudo dnf install <путь>` |
+| `arch` | `<app>-<v>-x86_64.pkg.tar.zst` | `SHA256SUMS-linux.txt` | `command`: `sudo pacman -U <путь>` |
+| `appimage` | `<app>-<v>-x86_64.AppImage` | `SHA256SUMS-linux.txt` | `replace`: замена файла и перезапуск после выхода |
+| `dmg` | `<app>-<v>-macos-universal.dmg` | `SHA256SUMS-macos.txt` | `open`: образ открывается в Finder |
+| `nsis` | `<app>-<v>-windows-amd64-setup.exe` | `SHA256SUMS-windows.txt` | `run`: запуск установщика, приложение выходит |
+| `exe` | `<app>-<v>-windows-amd64.exe` | `SHA256SUMS-windows.txt` | `reveal`: папка с файлом, замену делает пользователь |
+
+Пакеты Linux кладут формат в `/usr/share/<app>/package-format` (`Naming.Marker`), остальные получают его при сборке. AppImage считается установленным только при вшитой метке `appimage` и непустом `APPIMAGE`.
+
+### Коды ошибок
+
+Ошибки — `*apperr.Error`, в `Status.Error` — `Failure` с тем же кодом и параметрами. Текст для человека собирает фронтенд.
+
+| Код | Когда | Параметры |
+| --- | --- | --- |
+| `update.no-release` | Выпуска нет (404), черновик, пререлиз, тег не `vX.Y.Z` | `reason`: `not-found`, `draft`, `prerelease`, `tag` |
+| `update.rate-limited` | GitHub ответил 403 или 429 | `status` |
+| `update.http` | Другой ответ кроме 200 | `status` |
+| `update.bad-release` | Ответ API не JSON или больше 1 МиБ; адрес вложения не по тегу; размер вложения не больше нуля | `reason`: `json`, `too-large`, `asset-url`, `asset-size`; `asset` |
+| `update.host` | Адрес или перенаправление не `https` или ведёт не на хост GitHub | `host` |
+| `update.network` | Сеть недоступна, срок вышел, больше пяти перенаправлений | `reason`: `timeout`, `redirects` |
+| `update.size` | Вложение больше 2 ГиБ, тело больше заявленного, файл короче заявленного | `reason`: `too-large`, `short` |
+| `update.write` | Не удалось записать в каталог загрузок | `reason`: `no-dir` |
+| `update.mismatch` | Сумма пакета не совпала с файлом сумм или `digest`; готовый файл изменён или удалён | `package`; `reason`: `sum`, `digest`, `changed`, `missing` |
+| `update.no-sums` | В выпуске нет файла сумм или в нём нет записи пакета | `file`; `reason`: `missing`, `entry` |
+| `update.no-package` | В новом выпуске нет пакета своего формата | `version`, `package` |
+| `update.launch` | Система не открыла пакет; AppImage не заменён или не перезапущен | `reason`: `no-appimage`, `replace`, `relaunch`, `unsupported` |
+| `update.not-ready` | `Install` без скачанного пакета или во время другой операции | — |
+| `update.canceled` | Операцию прервали `Cancel` или `Close` | — |
+
+### Чего пакет не делает
+
+- Не ставит пакеты deb, rpm и Arch: показывает файл и команду с `sudo`, выполняет её пользователь.
+- Не проверяет подпись пакетов. Сумма SHA-256 берётся из файла сумм того же выпуска и сверяется с `digest` GitHub: доверие — к владельцу репозитория.
+- Не использует токены GitHub, не предлагает пререлизы и не откатывает версию.
+- Не проверяет обновления сам по расписанию и не держит фоновых горутин: когда проверять и как показывать статус, решает вызывающий (`wailsx`).
 
 ## Подключение
 

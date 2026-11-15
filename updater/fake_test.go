@@ -7,6 +7,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"net/url"
+	"strconv"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -51,6 +52,7 @@ type fakeGitHub struct {
 	headers    http.Header       // заголовки последнего запроса к API
 	redirect   map[string]string // путь → адрес перенаправления
 	hold       chan struct{}     // если задан, тело вложения обрывается после первого блока до закрытия
+	cut        int               // если задан, вложение обрывается после cut байт при полном Content-Length
 }
 
 func newFakeGitHub(t *testing.T, tag string, files map[string][]byte) *fakeGitHub {
@@ -141,6 +143,11 @@ func (g *fakeGitHub) serve(w http.ResponseWriter, r *http.Request) {
 			case <-r.Context().Done():
 			}
 			g.mu.Lock()
+			return
+		}
+		if g.cut > 0 {
+			w.Header().Set("Content-Length", strconv.Itoa(len(a.body)))
+			_, _ = w.Write(a.body[:g.cut])
 			return
 		}
 		_, _ = w.Write(a.body)
