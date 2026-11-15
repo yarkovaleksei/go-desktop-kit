@@ -24,3 +24,10 @@ func platformAutostart(_ *application.App, e autostart.Entry) autostart.Manager 
 	}
 	return autostart.XDG(dir, e)
 }
+
+// errManager — автозапуск, который не удалось подготовить: обе операции
+// возвращают причину.
+type errManager struct{ err error }
+
+func (m errManager) Enabled() (bool, error) { return false, m.err }
+func (m errManager) SetEnabled(bool) error  { return m.err }

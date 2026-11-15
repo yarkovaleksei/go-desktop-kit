@@ -24,10 +24,3 @@ func withHiddenFlag(args []string) []string {
 	}
 	return append(slices.Clone(args), HiddenFlag)
 }
-
-// errManager — автозапуск, который не удалось подготовить: обе операции
-// возвращают причину.
-type errManager struct{ err error }
-
-func (m errManager) Enabled() (bool, error) { return false, m.err }
-func (m errManager) SetEnabled(bool) error  { return m.err }

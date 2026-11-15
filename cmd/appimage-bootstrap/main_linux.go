@@ -12,6 +12,13 @@ import (
 	"strings"
 )
 
+// app и title вшиваются при сборке под Linux: -X main.app=<слаг> -X main.title=<Название>.
+// app входит в имя профиля AppArmor, title — в заголовки диалогов.
+var (
+	app   string
+	title string
+)
+
 // hiddenFlag — запуск без окна при входе в систему (wailsx.HiddenFlag): в
 // такой момент запрос пароля неуместен.
 const hiddenFlag = "--hidden"

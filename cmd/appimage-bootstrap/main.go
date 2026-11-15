@@ -18,13 +18,6 @@ package main
 
 import "os"
 
-// app и title вшиваются при сборке: -X main.app=<слаг> -X main.title=<Название>.
-// app входит в имя профиля AppArmor, title — в заголовки диалогов.
-var (
-	app   string
-	title string
-)
-
 // Договор с AppRun: флаг явной настройки, код «профиль установлен,
 // перезапустить» и переменная, которой AppRun отмечает перезапуск.
 const (
