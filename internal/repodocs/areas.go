@@ -32,6 +32,11 @@ var Areas = []kitdocs.Area{
 		Packages: []string{"updater"},
 	},
 	{
+		Title:    "Связка с Wails",
+		Docs:     []string{"README.md#пакеты", "CHANGELOG.md"},
+		Packages: []string{"wailsx"},
+	},
+	{
 		Title:    "Выпуск",
 		Docs:     []string{"README.md#пакеты", "CHANGELOG.md"},
 		Packages: []string{"release", "cmd/relkit", "internal/fakegh"},

@@ -25,7 +25,7 @@
 | `repodocs` | Карта кода и проверка документов: ссылки, якоря, пути, задачи Taskfile, скрипты yarn | готов |
 | `release`, `cmd/relkit` | Инструмент выпуска: сбор пакетов под именами `updater.Naming`, файлы сумм, план, сверка и публикация выпуска | готов |
 | `cmd/appimage-bootstrap` | Загрузчик AppImage: профиль AppArmor для песочницы WebKit до запуска окна, образец `AppRun` ([описание](cmd/appimage-bootstrap/README.md)) | готов |
-| `wailsx` | Связка с Wails v3 | планируется |
+| `wailsx` | Связка с Wails v3: `UpdatesService` и событие `update:status` для `updater`, `Emit`, `Opener`; трей, один экземпляр, уведомления, автозапуск и окно — в работе | в работе |
 
 ## updater
 
