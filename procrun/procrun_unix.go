@@ -35,6 +35,15 @@ func KillTree(p *os.Process) error {
 	return p.Kill()
 }
 
+// unbind отделяет программу Spawn от приложения: свой сеанс, без Pdeathsig и
+// без группы процессов приложения.
+func unbind(cmd *exec.Cmd) {
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.Setsid = true
+}
+
 // StartDetached запускает программу в отдельном сеансе без потоков ввода-вывода
 // и сразу отпускает её: она переживает выход приложения и не попадает под
 // KillTree. Нужна помощникам, которые работают после закрытия окна, например

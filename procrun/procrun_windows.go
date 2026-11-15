@@ -117,6 +117,17 @@ func start(cmd *exec.Cmd) error {
 	return nil
 }
 
+// unbind отделяет программу Spawn от приложения: своя группа процессов, без
+// объекта задания (Spawn не вызывает start). CREATE_NO_WINDOW не даёт окна
+// консольной программе и не влияет на окна GUI-программ; HideWindow не
+// ставится, иначе explorer открылся бы скрытым.
+func unbind(cmd *exec.Cmd) {
+	if cmd.SysProcAttr == nil {
+		cmd.SysProcAttr = &syscall.SysProcAttr{}
+	}
+	cmd.SysProcAttr.CreationFlags |= windows.CREATE_NEW_PROCESS_GROUP | windows.CREATE_NO_WINDOW
+}
+
 // StartDetached запускает программу отдельно от приложения и сразу отпускает
 // её. В отличие от Exec окно не скрывается: так запускается установщик
 // обновления со своим интерфейсом. Новая группа процессов не получает Ctrl+C

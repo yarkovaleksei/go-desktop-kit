@@ -89,6 +89,15 @@ func TestHelperProcess(t *testing.T) {
 		fmt.Fprintf(os.Stdout, "%d\n", child.Process.Pid)
 		time.Sleep(time.Minute)
 		os.Exit(0)
+	case "spawn-parent":
+		// Родитель запускает программу через Spawn, пересылает её pid и ждёт.
+		pids := make(chan int, 1)
+		child := helper("pid")
+		child.OnOutput = readPid(pids)
+		Spawn(context.Background(), child, 50*time.Millisecond)
+		fmt.Fprintf(os.Stdout, "%d\n", <-pids)
+		time.Sleep(time.Minute)
+		os.Exit(0)
 	case "touch":
 		// Ждёт немного, чтобы пережить отпустившего его родителя, и создаёт файл.
 		time.Sleep(100 * time.Millisecond)
