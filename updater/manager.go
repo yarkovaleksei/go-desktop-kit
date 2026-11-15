@@ -80,9 +80,10 @@ type Options struct {
 // не больше одной операции; повторный вызов во время операции возвращает
 // текущий статус. Методы синхронные: фон и сроки задаёт вызывающий.
 type Manager struct {
-	opt    Options
-	naming Naming
-	client *Client
+	opt      Options
+	naming   Naming
+	client   *Client
+	relaunch func(appImage string) error // помощник перезапуска AppImage; в тестах подменяется
 
 	mu      sync.Mutex
 	st      Status
@@ -110,7 +111,7 @@ func New(o Options) *Manager {
 		}
 		client = &c
 	}
-	m := &Manager{opt: o, naming: Naming{App: o.App}, client: client}
+	m := &Manager{opt: o, naming: Naming{App: o.App}, client: client, relaunch: startRelaunch}
 	m.st = Status{Revision: 1, State: StateIdle, Current: o.Current, Format: o.Format}
 	if _, ok := m.naming.Asset(o.Current, o.Format); !ok {
 		m.st.State, m.st.Format = StateUnsupported, FormatNone
@@ -427,10 +428,14 @@ func (m *Manager) Install(ctx context.Context) (Install, error) {
 	case how == InstallRun:
 		err = m.opt.Opener.Run(ctx, file)
 	case how == InstallReplace:
-		err = errors.New("замена AppImage появится на шаге 04.5")
+		err = m.replaceAppImage(file)
 	}
 	if err != nil {
 		m.opt.Log.Warn("установка не удалась", "error", err)
+		var ae *apperr.Error
+		if errors.As(err, &ae) {
+			return "", ae
+		}
 		return "", apperr.Wrap(err, "update.launch")
 	}
 	return how, nil
